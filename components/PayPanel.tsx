@@ -128,7 +128,11 @@ function PayNow({ stripe, amountDue, feePercent, onDone }: { stripe: Stripe | nu
         }
         res.status = paymentIntent?.status === 'requires_action' ? 'verify' : (paymentIntent?.status ?? 'failed');
       }
-      if (res.status === 'verify') {
+      if (res.status === 'checking') {
+        setDoneText(
+          "We're confirming your payment with the bank. Please check back in a few minutes before paying again, so you aren't charged twice.",
+        );
+      } else if (res.status === 'verify') {
         setDoneText('Stripe emailed you a link to verify your bank account. Your payment goes through after you verify it.');
       } else if (res.status === 'succeeded') {
         setDoneText(`Thank you. Your payment of ${usd(q.total)} went through. A receipt is on its way to your email.`);

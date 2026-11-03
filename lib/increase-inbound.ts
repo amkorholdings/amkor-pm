@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { increaseRequest, type IncreaseEvent } from './increase';
+import { increaseList, increaseRequest, type IncreaseEvent } from './increase';
 import { getSettings, type Settings } from './settings';
 import { todayInCharlotte } from './payments';
 import { reconcileTrust } from './trust';
@@ -96,31 +96,70 @@ async function upsertRow(admin: SupabaseClient, t: Inbound, status: string, extr
   );
 }
 
-// Records one incoming transfer and posts it (or takes it back off the ledger) as needed. Safe to run twice.
+async function postInbound(admin: SupabaseClient, t: Inbound, paymentId: string, unitKind: string, settings: Settings) {
+  const source = SOURCES[t.type];
+  const what = unitKind === 'deposit' ? 'to security deposit account' : 'to rent account';
+  const { error } = await admin.rpc('post_payment', {
+    p_payment_id: paymentId,
+    p_entry_date: todayInCharlotte(),
+    p_description: [`${source.label} ${what}`, t.sender && `from ${t.sender}`].filter(Boolean).join(' '),
+  });
+  if (error) throw new Error(error.message);
+  await upsertRow(admin, t, 'posted', { payment_id: paymentId });
+
+  // Money sent to the deposit number when no deposit is owed is rent, and is moved back to Operating.
+  const { data: p } = await admin.from('payments').select('lease_id, amount, deposit_portion, landed_account').eq('id', paymentId).single();
+  if (p && p.landed_account === 'trust' && Number(p.deposit_portion) < Number(p.amount)) {
+    await sendAlert(admin, {
+      type: 'deposit_excess',
+      message: `${money(Number(p.amount))} was sent to the deposit account but only ${money(Number(p.deposit_portion))} of deposit was owed. The rest is being moved to Operating. If this tenant's deposit was not already collected, fix it on the lease page.`,
+      lease_id: p.lease_id,
+      amount: Number(p.amount),
+    });
+  }
+  await reconcileTrust(admin, paymentId, settings).catch(() => undefined); // the daily job retries
+}
+
+// Records one incoming transfer and posts it (or takes it back off the ledger) as needed. Safe to run twice and
+// safe to run for two events of the same transfer at once.
 export async function processInbound(admin: SupabaseClient, t: Inbound, settings: Settings): Promise<string> {
   const { data: existing } = await admin
     .from('payments')
-    .select('id, lease_id, amount, status')
+    .select('id, lease_id, amount, status, deposit_account_id')
     .eq('increase_object_id', t.id)
     .maybeSingle();
 
-  if (t.state === 'failed') {
-    if (existing?.status === 'succeeded') {
-      const { error } = await admin.rpc('return_payment', {
-        p_payment_id: existing.id,
-        p_entry_date: todayInCharlotte(),
-        p_description: 'Bank transfer returned',
-      });
-      if (error) throw new Error(error.message);
-      await reconcileTrust(admin, existing.id, settings).catch(() => undefined);
-      await sendAlert(admin, { type: 'payment_returned', message: `Bank transfer of ${money(t.amount)} was returned`, lease_id: existing.lease_id, amount: t.amount });
-    }
-    await upsertRow(admin, t, 'returned', { payment_id: existing?.id });
-    return 'returned';
-  }
   if (existing) {
-    await upsertRow(admin, t, existing.status === 'succeeded' ? 'posted' : 'returned', { payment_id: existing.id });
-    return 'posted';
+    if (t.state === 'failed') {
+      if (existing.status === 'succeeded') {
+        const { error } = await admin.rpc('return_payment', {
+          p_payment_id: existing.id,
+          p_entry_date: todayInCharlotte(),
+          p_description: 'Bank transfer returned',
+        });
+        if (error) throw new Error(error.message);
+        await reconcileTrust(admin, existing.id, settings).catch(() => undefined);
+        await sendAlert(admin, { type: 'payment_returned', message: `Bank transfer of ${money(t.amount)} was returned`, lease_id: existing.lease_id, amount: t.amount });
+      } else if (existing.status === 'pending') {
+        await admin.from('payments').update({ status: 'failed', failure_reason: 'Returned by the bank' }).eq('id', existing.id).eq('status', 'pending');
+      }
+      await upsertRow(admin, t, 'returned', { payment_id: existing.id });
+      return 'returned';
+    }
+    // A payment row with no ledger entry yet: an earlier run stopped part way. Finish it.
+    if (existing.status === 'pending' && t.state === 'settled') {
+      const { data: acct } = await admin.from('deposit_accounts').select('kind').eq('id', existing.deposit_account_id).maybeSingle();
+      await postInbound(admin, t, existing.id, acct?.kind ?? 'rent', settings);
+      return 'posted';
+    }
+    const status = existing.status === 'succeeded' ? 'posted' : existing.status === 'pending' ? 'pending' : 'returned';
+    await upsertRow(admin, t, status, { payment_id: existing.id });
+    return status;
+  }
+
+  if (t.state === 'failed') {
+    await upsertRow(admin, t, 'returned');
+    return 'returned';
   }
   if (!t.credit) {
     await upsertRow(admin, t, 'payout', { error: 'Money out; not a tenant payment' });
@@ -128,7 +167,12 @@ export async function processInbound(admin: SupabaseClient, t: Inbound, settings
   }
 
   const { data: unitAccount } = t.account_number_id
-    ? await admin.from('deposit_accounts').select('id, unit_id, kind').eq('increase_account_number_id', t.account_number_id).eq('active', true).maybeSingle()
+    ? await admin
+        .from('deposit_accounts')
+        .select('id, unit_id, kind')
+        .eq('increase_account_number_id', t.account_number_id)
+        .eq('active', true)
+        .maybeSingle()
     : { data: null };
   if (!unitAccount) {
     const kind = NOT_TENANT.test(t.sender) ? 'payout' : 'unlinked';
@@ -143,18 +187,21 @@ export async function processInbound(admin: SupabaseClient, t: Inbound, settings
   const { data: leases } = await admin.from('leases').select('id').eq('unit_id', unitAccount.unit_id).eq('status', 'active');
   if (!leases || leases.length !== 1) {
     const error = leases?.length ? 'The unit has more than one active lease' : 'The unit has no active lease';
+    // Alert once, not on every daily retry.
+    const { data: seen } = await admin.from('increase_inbound').select('error').eq('increase_object_id', t.id).maybeSingle();
     await upsertRow(admin, t, 'unlinked', { error });
-    await sendAlert(admin, { type: 'unlinked_deposit', message: `${money(t.amount)} arrived for a unit that ${error.toLowerCase().replace('the unit ', '')}` });
+    if (seen?.error !== error) {
+      await sendAlert(admin, { type: 'unlinked_deposit', message: `${money(t.amount)} arrived for a unit that ${error.toLowerCase().replace('the unit ', '')}` });
+    }
     return 'unlinked';
   }
 
   const landed = t.account_id && t.account_id === settings.increase_trust_account_id ? 'trust' : 'operating';
-  const source = SOURCES[t.type];
   const { data: payment, error: insertError } = await admin
     .from('payments')
     .insert({
       lease_id: leases[0].id,
-      method: source.method,
+      method: SOURCES[t.type].method,
       amount: t.amount,
       landed_account: landed,
       increase_object_id: t.id,
@@ -169,16 +216,7 @@ export async function processInbound(admin: SupabaseClient, t: Inbound, settings
     if (insertError.code === '23505') return processInbound(admin, t, settings); // another delivery got there first
     throw new Error(insertError.message);
   }
-
-  const what = unitAccount.kind === 'deposit' ? 'to security deposit account' : 'to rent account';
-  const { error: postError } = await admin.rpc('post_payment', {
-    p_payment_id: payment.id,
-    p_entry_date: todayInCharlotte(),
-    p_description: [`${source.label} ${what}`, t.sender && `from ${t.sender}`].filter(Boolean).join(' '),
-  });
-  if (postError) throw new Error(postError.message);
-  await upsertRow(admin, t, 'posted', { payment_id: payment.id });
-  await reconcileTrust(admin, payment.id, settings).catch(() => undefined); // the daily job retries
+  await postInbound(admin, t, payment.id, unitAccount.kind, settings);
   return 'posted';
 }
 
@@ -218,6 +256,27 @@ export async function retryInbound(admin: SupabaseClient) {
         .from('increase_inbound')
         .update({ status: 'error', error: (e as Error).message, updated_at: new Date().toISOString() })
         .eq('increase_object_id', r.increase_object_id);
+    }
+  }
+  return counts;
+}
+
+// Catches transfers whose webhook never arrived (for example while Connect Increase was swapping secrets): every
+// incoming transfer from the last week is processed again. Already-posted ones are left as they are.
+export async function syncRecentInbound(admin: SupabaseClient, days = 7) {
+  const settings = await getSettings(admin);
+  if (!settings.increase_api_key) return { skipped: 'Increase not connected' };
+  const after = new Date(Date.now() - days * 86400000).toISOString();
+  const counts: Record<string, number> = {};
+  for (const [type, source] of Object.entries(SOURCES)) {
+    const items = await increaseList<Obj>(source.path, { 'created_at.after': after }, settings);
+    for (const o of items) {
+      try {
+        const outcome = await processInbound(admin, normalize(type, o), settings);
+        counts[outcome] = (counts[outcome] ?? 0) + 1;
+      } catch {
+        counts.error = (counts.error ?? 0) + 1;
+      }
     }
   }
   return counts;

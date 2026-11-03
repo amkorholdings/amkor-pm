@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { getSettings } from './settings';
 
 export type Alert = {
-  type: 'autopay_failed' | 'payment_failed' | 'payment_returned' | 'unlinked_deposit';
+  type: 'autopay_failed' | 'payment_failed' | 'payment_returned' | 'unlinked_deposit' | 'deposit_excess';
   message: string;
   lease_id?: string | null;
   amount?: number;

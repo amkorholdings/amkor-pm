@@ -8,6 +8,7 @@ export const STRIPE_WEBHOOK_EVENTS = [
   'setup_intent.setup_failed',
   'charge.refunded',
   'charge.dispute.created',
+  'charge.dispute.closed',
   'payout.paid',
   // Payments started before the move to the built-in payment form.
   'checkout.session.completed',

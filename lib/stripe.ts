@@ -30,8 +30,18 @@ export class StripeError extends Error {
     public status: number,
     public code?: string,
     public declineCode?: string,
+    // On a declined confirm, Stripe returns the PaymentIntent it created.
+    public paymentIntent?: { id: string; status: string } | null,
   ) {
     super(message);
+  }
+
+  // True only when Stripe says, for sure, that no money moved: a request it rejected outright (4xx with no
+  // PaymentIntent created) or a PaymentIntent left waiting for a new card or canceled.
+  get definitelyNotCharged(): boolean {
+    if (this.status === 0) return true; // not connected; nothing was sent
+    if (this.paymentIntent) return ['requires_payment_method', 'canceled'].includes(this.paymentIntent.status);
+    return this.status >= 400 && this.status < 500 && this.status !== 409;
   }
 }
 
@@ -60,7 +70,8 @@ async function call<T>(
   const json = await res.json();
   if (!res.ok) {
     const err = json?.error ?? {};
-    throw new StripeError(err.message ?? `Stripe error ${res.status}`, res.status, err.code, err.decline_code);
+    const pi = err.payment_intent && typeof err.payment_intent === 'object' ? { id: err.payment_intent.id, status: err.payment_intent.status } : null;
+    throw new StripeError(err.message ?? `Stripe error ${res.status}`, res.status, err.code, err.decline_code, pi);
   }
   return json as T;
 }

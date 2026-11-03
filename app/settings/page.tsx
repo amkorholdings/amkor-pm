@@ -98,17 +98,18 @@ export default async function SettingsPage({ searchParams }: { searchParams: { o
       const account = await stripeGet<{ settings?: { dashboard?: { display_name?: string } }; charges_enabled?: boolean }>(
         'account',
       );
-      const existing = await stripeGet<{ data: { id: string; url: string }[] }>('webhook_endpoints', { limit: 100 });
-      // A signing secret is only shown when an endpoint is created, so replace ours if it's already there.
-      for (const e of existing.data.filter((e) => e.url === url)) {
-        await fetchDelete(`webhook_endpoints/${e.id}`);
-      }
+      // A signing secret is only shown when an endpoint is created. Create the new one and save its secret first,
+      // then remove older endpoints for the same address, so no event is lost in between.
       const endpoint = await stripeRequest<{ id: string; secret: string }>('webhook_endpoints', {
         url,
         enabled_events: STRIPE_WEBHOOK_EVENTS,
         description: 'Amkor PM: tenant payments, autopay, payouts',
       });
       await saveSetting(admin, 'stripe_webhook_secret', endpoint.secret, user.id);
+      const existing = await stripeGet<{ data: { id: string; url: string }[] }>('webhook_endpoints', { limit: 100 });
+      for (const e of existing.data.filter((e) => e.url === url && e.id !== endpoint.id)) {
+        await fetchDelete(`webhook_endpoints/${e.id}`);
+      }
       const name = account.settings?.dashboard?.display_name ?? 'your Stripe account';
       message = `Connected to ${name}. Stripe now sends payment updates to ${url}.${
         account.charges_enabled === false ? ' Note: Stripe says this account cannot take payments yet. Finish activation in Stripe.' : ''
@@ -136,12 +137,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: { o
       if (!s.increase_operating_account_id && operating) await saveSetting(admin, 'increase_operating_account_id', operating.id, user.id);
       if (!s.increase_trust_account_id && trust) await saveSetting(admin, 'increase_trust_account_id', trust.id, user.id);
 
-      const subs = await increaseList<{ id: string; url: string; status: string }>('/event_subscriptions', {}, s);
-      for (const sub of subs.filter((x) => x.url === url && x.status === 'active')) {
-        await increaseRequest('PATCH', `/event_subscriptions/${sub.id}`, { status: 'disabled' }, { settings: s });
-      }
       const secret = randomBytes(32).toString('hex');
-      await increaseRequest(
+      const created = await increaseRequest<{ id: string }>(
         'POST',
         '/event_subscriptions',
         {
@@ -152,6 +149,10 @@ export default async function SettingsPage({ searchParams }: { searchParams: { o
         { settings: s, idempotencyKey: `amkor-sub-${secret.slice(0, 16)}` },
       );
       await saveSetting(admin, 'increase_webhook_secret', secret, user.id);
+      const subs = await increaseList<{ id: string; url: string; status: string }>('/event_subscriptions', {}, s);
+      for (const sub of subs.filter((x) => x.url === url && x.status === 'active' && x.id !== created.id)) {
+        await increaseRequest('PATCH', `/event_subscriptions/${sub.id}`, { status: 'disabled' }, { settings: s });
+      }
       message = `Connected to Increase (${accounts.length} open accounts). Incoming transfers now post to tenant ledgers.`;
       if (!operating || !trust) message += ' Pick the Operating and Deposit Trust accounts below.';
     } catch (e) {

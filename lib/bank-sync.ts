@@ -36,7 +36,12 @@ export async function saveConnection(admin: SupabaseClient, publicToken: string,
     .from('plaid_accounts')
     .upsert(accounts.map((a) => ({ account_id: a.account_id, plaid_item_id: item.id, name: a.name, mask: a.mask })));
 
-  const { data: deposits } = await admin.from('deposit_accounts').select('id, account_number').is('plaid_account_id', null);
+  // Only accounts that aren't on Increase: Increase numbers post through Increase's own webhook.
+  const { data: deposits } = await admin
+    .from('deposit_accounts')
+    .select('id, account_number')
+    .is('plaid_account_id', null)
+    .is('increase_account_number_id', null);
   for (const a of accounts) {
     if (!a.mask) continue;
     const matches = (deposits ?? []).filter((d) => d.account_number.endsWith(a.mask!));

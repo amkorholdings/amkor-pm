@@ -31,12 +31,28 @@ export default async function PortalPage({ searchParams }: { searchParams: { pai
 
   const supabase = await createClient();
   const [{ data: entries }, { data: accounts }, { data: autopay }, { data: recent }] = await Promise.all([
-    supabase.from('ledger_entries').select('id, entry_date, entry_type, description, amount').order('entry_date').order('created_at'),
-    supabase.from('deposit_accounts').select('kind, account_number, routing_number, institution').eq('active', true),
-    supabase.from('autopay_enrollments').select('label, day_of_month, last_error').eq('active', true).maybeSingle(),
+    supabase
+      .from('ledger_entries')
+      .select('id, entry_date, entry_type, description, amount')
+      .eq('lease_id', tenant.lease.id)
+      .order('entry_date')
+      .order('created_at'),
+    supabase
+      .from('deposit_accounts')
+      .select('kind, account_number, routing_number, institution')
+      .eq('unit_id', tenant.lease.unit_id)
+      .eq('active', true)
+      .in('kind', ['rent', 'deposit']),
+    supabase
+      .from('autopay_enrollments')
+      .select('label, day_of_month, last_error')
+      .eq('lease_id', tenant.lease.id)
+      .eq('active', true)
+      .maybeSingle(),
     supabase
       .from('payments')
       .select('id, created_at, amount, fee_amount, method, status, failure_reason')
+      .eq('lease_id', tenant.lease.id)
       .in('status', ['pending', 'failed'])
       .order('created_at', { ascending: false })
       .limit(5),

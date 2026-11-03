@@ -13,16 +13,24 @@
   the Deposit Trust account: when it arrives anywhere else, the app moves it with an Increase account transfer (free and
   instant). For Stripe payments this happens when Stripe's payout reaches Operating. If a payment is refunded, disputed,
   or returned, the payment comes back off the ledger and any deposit moved for it goes back to Operating.
-- Money sent to a deposit number counts as deposit in full.
+- Money sent to a deposit number counts as deposit up to what's owed. Anything more is rent: it's moved back to
+  Operating and an alert is sent (check the lease's deposit if that looks wrong).
+- Cash or anything else entered by hand never counts as deposit automatically, because the app can't move it to
+  trust. Record those deposits on the lease page and move the money yourself.
 - Credit cards pay a surcharge: the lower of the percent on the Settings page and the card cost (Stripe's 2.9% + 30¢),
   never more than 3%. Debit cards, prepaid cards, and bank payments are free. The tenant sees the surcharge before
   confirming, and it's listed on the Stripe receipt. The surcharge isn't on the tenant ledger; the ledger shows the
   payment amount.
 - Autopay charges the full balance (less payments still clearing) on the day of the month the tenant picks (1st to
   28th). A failed autopay shows in the portal and on the lease page, and goes to the alert webhook if one is set.
-- The daily job (`/api/cron/daily`, every morning around 6 to 7am Eastern) posts rent on the 1st (if turned on),
-  cancels payments a tenant started but never finished, runs autopay, retries bank transfers that couldn't be placed,
-  and finishes any deposit moves.
+- Daily jobs (`vercel.json`, about 6 to 8am Eastern): the billing run posts rent on the 1st (if turned on), cancels
+  payments a tenant started but never finished, and runs autopay; it runs twice so a cut-off run is finished. The bank
+  run catches up on the last week of incoming transfers and Stripe payouts (in case a webhook was missed), retries
+  transfers that couldn't be placed, and finishes any deposit moves.
+- If the app can't tell whether a card or bank charge went through (for example a timeout), the payment stays
+  "checking" instead of failing, and the tenant is told not to pay again yet. Stripe's update settles it.
+- Refunds of at least the payment amount take it off the ledger; smaller refunds send an alert to fix by hand. A
+  dispute takes the payment off the ledger, and a won dispute puts it back.
 
 ## Launch checklist
 

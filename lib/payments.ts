@@ -70,11 +70,18 @@ export async function recordDeposit(supabase: SupabaseClient, d: NewDeposit) {
 export const todayInCharlotte = (d = new Date()) =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(d); // YYYY-MM-DD
 
-// What the tenant owes right now: the ledger balance less payments still clearing (bank payments take a few
-// days), so autopay and the suggested amount don't ask for the same money twice.
+// What the tenant owes right now: the ledger balance less bank payments still clearing (they take a few days),
+// so autopay and the suggested amount don't ask for the same money twice.
 export async function amountDue(admin: SupabaseClient, leaseId: string): Promise<number> {
   const { data: entries } = await admin.from('ledger_entries').select('amount').eq('lease_id', leaseId);
-  const { data: pending } = await admin.from('payments').select('amount').eq('lease_id', leaseId).eq('status', 'pending');
+  // Only bank (ACH) payments Stripe is processing are really on their way. A card payment waiting on the tenant
+  // (3-D Secure) or an unverified bank account doesn't count.
+  const { data: pending } = await admin
+    .from('payments')
+    .select('amount')
+    .eq('lease_id', leaseId)
+    .eq('status', 'pending')
+    .eq('stripe_status', 'processing');
   const balance = (entries ?? []).reduce((s, e) => s + Number(e.amount), 0);
   const clearing = (pending ?? []).reduce((s, p) => s + Number(p.amount), 0);
   return Math.max(0, Math.round((balance - clearing) * 100) / 100);
@@ -144,7 +151,7 @@ function paymentDescription(base: number, fee: number, autopay = false) {
 }
 
 export type PayResult =
-  | { status: 'succeeded' | 'processing'; payment_id: string }
+  | { status: 'succeeded' | 'processing' | 'checking'; payment_id: string }
   | { status: 'requires_action'; payment_id: string; client_secret: string }
   | { status: 'failed'; payment_id?: string; message: string };
 
@@ -176,8 +183,9 @@ export async function payNow(
     .single();
   if (error) throw new Error(error.message);
 
+  let pi: StripeIntent;
   try {
-    const pi = await stripeRequest<{ id: string; status: string; client_secret: string; last_payment_error?: { message?: string } }>(
+    pi = await stripeRequest<StripeIntent>(
       'payment_intents',
       {
         amount: toCents(q.total),
@@ -193,35 +201,58 @@ export async function payNow(
       },
       { idempotencyKey: `pi-${payment.id}` },
     );
-    await admin.from('payments').update({ stripe_payment_intent_id: pi.id }).eq('id', payment.id);
-    return await settle(admin, payment.id, pi, null);
   } catch (e) {
-    const message = e instanceof StripeError ? e.message : 'The payment could not be completed.';
-    await admin.from('payments').update({ status: 'failed', failure_reason: message }).eq('id', payment.id).eq('status', 'pending');
-    return { status: 'failed', payment_id: payment.id, message };
+    return chargeError(admin, payment.id, e, null);
   }
+  return settle(admin, payment.id, pi, null);
 }
 
-// Acts on a PaymentIntent's status right after it's created. Webhooks cover anything that happens later.
-async function settle(
-  admin: SupabaseClient,
-  paymentId: string,
-  pi: { status: string; client_secret: string; last_payment_error?: { message?: string } },
-  autopayId: string | null,
-): Promise<PayResult> {
-  switch (pi.status) {
-    case 'succeeded':
-      await postStripePayment(admin, paymentId);
-      return { status: 'succeeded', payment_id: paymentId };
-    case 'processing':
-      return { status: 'processing', payment_id: paymentId };
-    case 'requires_action':
-      return { status: 'requires_action', payment_id: paymentId, client_secret: pi.client_secret };
-    default: {
-      const message = pi.last_payment_error?.message ?? 'The payment was declined.';
-      await markFailed(admin, paymentId, message, autopayId);
-      return { status: 'failed', payment_id: paymentId, message };
+type StripeIntent = { id: string; status: string; client_secret: string; last_payment_error?: { message?: string } };
+
+// A charge request that threw. Only a definite decline is marked failed. Anything else (a timeout, Stripe being
+// down) may still have charged the tenant, so the payment stays pending; the webhook or the daily check settles it.
+async function chargeError(admin: SupabaseClient, paymentId: string, e: unknown, autopayId: string | null): Promise<PayResult> {
+  if (e instanceof StripeError && e.paymentIntent) {
+    await admin
+      .from('payments')
+      .update({ stripe_payment_intent_id: e.paymentIntent.id, stripe_status: e.paymentIntent.status })
+      .eq('id', paymentId);
+  }
+  if (e instanceof StripeError && e.definitelyNotCharged) {
+    await markFailed(admin, paymentId, e.message, autopayId);
+    return { status: 'failed', payment_id: paymentId, message: e.message };
+  }
+  return { status: 'checking', payment_id: paymentId };
+}
+
+// Acts on a PaymentIntent's status right after it's created. Webhooks cover anything that happens later, and
+// posting is safe to repeat, so if anything here fails the payment is reported as checking rather than failed.
+async function settle(admin: SupabaseClient, paymentId: string, pi: StripeIntent, autopayId: string | null): Promise<PayResult> {
+  try {
+    const { error } = await admin
+      .from('payments')
+      .update({ stripe_payment_intent_id: pi.id, stripe_status: pi.status })
+      .eq('id', paymentId);
+    if (error) throw new Error(error.message);
+    switch (pi.status) {
+      case 'succeeded':
+        await postStripePayment(admin, paymentId);
+        return { status: 'succeeded', payment_id: paymentId };
+      case 'processing':
+        return { status: 'processing', payment_id: paymentId };
+      case 'requires_action':
+        return { status: 'requires_action', payment_id: paymentId, client_secret: pi.client_secret };
+      case 'requires_payment_method':
+      case 'canceled': {
+        const message = pi.last_payment_error?.message ?? 'The payment was declined.';
+        await markFailed(admin, paymentId, message, autopayId);
+        return { status: 'failed', payment_id: paymentId, message };
+      }
+      default:
+        return { status: 'checking', payment_id: paymentId };
     }
+  } catch {
+    return { status: pi.status === 'succeeded' ? 'succeeded' : 'checking', payment_id: paymentId };
   }
 }
 
@@ -309,11 +340,14 @@ export async function startAutopay(
 }
 
 // Creates the autopay enrollment from a succeeded SetupIntent. Replaces any earlier enrollment on the lease.
-// Safe to call twice (the portal and the webhook both call it).
+// Safe to call twice (the portal and the webhook both call it). A SetupIntent only ever creates one enrollment, and
+// one started before the tenant last turned autopay off is ignored, so a late or retried webhook can't turn autopay
+// back on.
 export async function saveEnrollment(admin: SupabaseClient, setupIntentId: string): Promise<string> {
   const si = await stripeGet<{
     id: string;
     status: string;
+    created: number;
     customer: string;
     payment_method: string;
     metadata: Record<string, string>;
@@ -327,19 +361,29 @@ export async function saveEnrollment(admin: SupabaseClient, setupIntentId: strin
   const pm = await stripeGet<MethodPreview & { id: string }>(`payment_methods/${si.payment_method}`);
   const label = describeMethod(pm);
 
+  const { data: already } = await admin.from('autopay_enrollments').select('id').eq('setup_intent_id', si.id).maybeSingle();
+  if (already) return label;
+  const { data: canceledAfter } = await admin
+    .from('autopay_enrollments')
+    .select('id')
+    .eq('lease_id', lease_id)
+    .gt('canceled_at', new Date(si.created * 1000).toISOString())
+    .limit(1);
+  if (canceledAfter && canceledAfter.length) return label;
+
   const { data: current } = await admin
     .from('autopay_enrollments')
-    .select('id, stripe_payment_method_id')
+    .select('id')
     .eq('lease_id', lease_id)
     .eq('active', true)
     .maybeSingle();
-  if (current?.stripe_payment_method_id === pm.id) return label;
   if (current) {
     await admin.from('autopay_enrollments').update({ active: false, canceled_at: new Date().toISOString() }).eq('id', current.id);
   }
   const { error } = await admin.from('autopay_enrollments').insert({
     lease_id,
     person_id,
+    setup_intent_id: si.id,
     stripe_payment_method_id: pm.id,
     method_type: pm.type === 'card' ? 'card' : 'us_bank_account',
     card_funding: pm.card?.funding ?? null,
@@ -382,8 +426,18 @@ export async function runAutopay(admin: SupabaseClient, today = todayInCharlotte
       .select('id')
       .maybeSingle();
     if (!claimed) {
-      results.skipped += 1;
-      continue;
+      // Claimed earlier today. If that run was cut off before it recorded a payment, finish it now. Stripe's
+      // idempotency key (autopay-<id>-<date>) still stops a second charge if both runs get this far.
+      const { data: started } = await admin
+        .from('payments')
+        .select('id')
+        .eq('autopay_id', e.id)
+        .gte('created_at', `${today}T00:00:00-05:00`)
+        .limit(1);
+      if (e.last_run_on !== today || (started && started.length)) {
+        results.skipped += 1;
+        continue;
+      }
     }
 
     const { data: lease } = await admin.from('leases').select('status').eq('id', e.lease_id).single();
@@ -415,13 +469,17 @@ export async function runAutopay(admin: SupabaseClient, today = todayInCharlotte
       .select('id')
       .single();
     if (error) {
+      const reason = `Autopay could not start: ${error.message}`;
+      await admin.from('autopay_enrollments').update({ last_error: reason, last_run_on: null }).eq('id', e.id);
+      await sendAlert(admin, { type: 'autopay_failed', message: reason, lease_id: e.lease_id, amount: base, reason });
       results.failed += 1;
       continue;
     }
 
+    let r: PayResult;
     try {
       const customer = await ensureCustomer(admin, e.person_id);
-      const pi = await stripeRequest<{ id: string; status: string; client_secret: string; last_payment_error?: { message?: string } }>(
+      const pi = await stripeRequest<StripeIntent>(
         'payment_intents',
         {
           amount: toCents(base + fee),
@@ -436,20 +494,17 @@ export async function runAutopay(admin: SupabaseClient, today = todayInCharlotte
         },
         { idempotencyKey: `autopay-${e.id}-${today}` },
       );
-      await admin.from('payments').update({ stripe_payment_intent_id: pi.id }).eq('id', payment.id);
-      const r = await settle(admin, payment.id, pi, e.id);
+      r = await settle(admin, payment.id, pi, e.id);
       if (r.status === 'requires_action') {
         // Off-session charges can't wait for the tenant, so cancel it and ask them to pay in the portal.
         await stripeRequest(`payment_intents/${pi.id}/cancel`, {}).catch(() => undefined);
         await markFailed(admin, payment.id, 'Your card issuer asked you to confirm this payment. Please pay in the portal.', e.id);
-        results.failed += 1;
-      } else {
-        results[r.status === 'failed' ? 'failed' : 'charged'] += 1;
+        r = { status: 'failed', payment_id: payment.id, message: 'needs confirmation' };
       }
     } catch (err) {
-      await markFailed(admin, payment.id, err instanceof StripeError ? err.message : 'Autopay could not be charged', e.id);
-      results.failed += 1;
+      r = await chargeError(admin, payment.id, err, e.id);
     }
+    results[r.status === 'failed' ? 'failed' : 'charged'] += 1;
   }
   return results;
 }
@@ -475,6 +530,7 @@ export async function expireStalePayments(admin: SupabaseClient) {
     }
     try {
       const pi = await stripeGet<{ status: string }>(`payment_intents/${p.stripe_payment_intent_id}`);
+      await admin.from('payments').update({ stripe_status: pi.status }).eq('id', p.id);
       if (pi.status === 'succeeded') {
         await postStripePayment(admin, p.id); // a missed webhook
       } else if (pi.status === 'canceled') {

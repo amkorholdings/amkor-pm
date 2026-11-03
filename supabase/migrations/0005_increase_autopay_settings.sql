@@ -3,8 +3,8 @@
 -- Money flow:
 --   * Stripe (card and ACH from the tenant portal, including autopay) pays out to the Increase Operating account.
 --   * Every unit has two Increase account numbers: a rent number (Operating account) and a deposit number
---     (Deposit Trust account). Money sent to either one (Western Union, bank transfer, wire, check) posts to the
---     unit's active lease on its own.
+--     (Deposit Trust account). Money sent to either one (Western Union, bank transfer, instant payment, wire) posts
+--     to the unit's active lease on its own.
 --   * The security deposit part of every payment ends up in the Deposit Trust account. When a deposit is paid
 --     somewhere else (Stripe, or a rent number), the app moves that part from Operating to Deposit Trust with an
 --     Increase account transfer. If the payment is later returned, the transfer is reversed.
@@ -20,8 +20,10 @@ create table app_settings (
 );
 alter table app_settings enable row level security;
 
--- Two account numbers per unit: rent and deposit.
-alter table deposit_accounts add column kind text not null default 'rent' check (kind in ('rent','deposit'));
+-- Two Increase account numbers per unit: rent and deposit. Accounts from before Increase (Truliant, on the Plaid
+-- feed) become 'legacy' so they keep working until they're closed, and linking Increase numbers never replaces them.
+alter table deposit_accounts add column kind text not null default 'rent' check (kind in ('rent','deposit','legacy'));
+update deposit_accounts set kind = 'legacy';
 alter table deposit_accounts drop constraint deposit_accounts_unit_id_key;
 alter table deposit_accounts add constraint deposit_accounts_unit_kind_key unique (unit_id, kind);
 alter table deposit_accounts add column increase_account_number_id text unique;
@@ -41,7 +43,7 @@ alter table payments add constraint payments_method_check check (method in (
   'card','ach','cash','money_order','cashiers_check','branch_deposit',
   'bank_transfer',   -- ACH or real-time payment sent to a unit's Increase number (Western Union, online banking)
   'wire',
-  'check'            -- check deposited to a unit's Increase number
+  'check'            -- reserved for checks mailed to an Increase lockbox (not handled yet)
 ));
 alter table payments add column fee_amount numeric(10,2) not null default 0 check (fee_amount >= 0);
 alter table payments add column deposit_portion numeric(10,2) not null default 0 check (deposit_portion >= 0);
@@ -50,6 +52,10 @@ alter table payments add column landed_account text check (landed_account in ('o
 alter table payments add column stripe_payout_id text;
 alter table payments add column increase_object_id text unique;  -- the inbound transfer or check deposit
 alter table payments add column failure_reason text;
+-- The PaymentIntent's last known status. Only 'processing' bank payments are treated as on their way.
+alter table payments add column stripe_status text;
+-- Set when a disputed payment is won and put back on the ledger.
+alter table payments add column reinstated_entry_id uuid references ledger_entries(id);
 alter table payments add column autopay_id uuid;
 create index payments_payout on payments (stripe_payout_id);
 
@@ -100,6 +106,7 @@ create table autopay_enrollments (
   lease_id uuid not null references leases(id),
   person_id uuid not null references people(id),
   stripe_payment_method_id text not null,
+  setup_intent_id text unique,       -- a retried webhook can't bring back a canceled enrollment
   method_type text not null check (method_type in ('card','us_bank_account')),
   card_funding text,                 -- credit, debit, prepaid, unknown. Only credit cards pay the card fee.
   label text not null,               -- e.g. "Visa ending 4242" or "Truist ending 6789"
@@ -132,9 +139,11 @@ returns numeric language sql stable set search_path = public as $$
   from leases l where l.id = p_lease_id;
 $$;
 
--- Marks a pending payment succeeded, works out its security deposit part, and posts it to the ledger, in one
--- transaction. Money that landed in the Deposit Trust account counts as deposit in full (the tenant sent it to the
--- deposit number). Anywhere else, the payment covers any unpaid security deposit first, then everything else.
+-- Marks a payment succeeded, works out its security deposit part, and posts it to the ledger, in one transaction.
+-- The payment covers any unpaid security deposit first, then everything else. Only money that reaches Increase
+-- (Stripe payouts and transfers to a unit's numbers) gets a deposit part, because only that money can be moved to the
+-- Deposit Trust account; staff record other deposits on the lease page. A payment marked failed can still be posted:
+-- callers only do that when Stripe or the bank reports it succeeded (for example after a timeout).
 -- Safe to call twice (webhooks retry): the second call returns the existing ledger entry.
 create or replace function post_payment(p_payment_id uuid, p_entry_date date, p_description text)
 returns uuid language plpgsql set search_path = public as $$
@@ -145,7 +154,7 @@ declare
 begin
   select * into p from payments where id = p_payment_id for update;
   if not found then raise exception 'payment % not found', p_payment_id; end if;
-  if p.status <> 'pending' then
+  if p.status not in ('pending','failed') then
     return p.ledger_entry_id;
   end if;
 
@@ -155,8 +164,9 @@ begin
 
   update payments set
     status = 'succeeded',
+    failure_reason = null,
     received_date = coalesce(received_date, p_entry_date),
-    deposit_portion = case when landed_account = 'trust' then amount else least(amount, owed) end
+    deposit_portion = case when method in ('card','ach','bank_transfer','wire') then least(amount, owed) else 0 end
   where id = p.id
   returning * into p;
 
@@ -165,6 +175,29 @@ begin
   returning id into entry_id;
 
   update payments set ledger_entry_id = entry_id where id = p.id;
+  return entry_id;
+end $$;
+
+-- Puts a returned payment back on the ledger (a card dispute that was won). Safe to call twice.
+create or replace function reinstate_payment(p_payment_id uuid, p_entry_date date, p_description text)
+returns uuid language plpgsql set search_path = public as $$
+declare
+  p payments;
+  entry_id uuid;
+begin
+  update payments set status = 'succeeded'
+  where id = p_payment_id and status = 'returned' and reinstated_entry_id is null
+  returning * into p;
+  if not found then
+    select reinstated_entry_id into entry_id from payments where id = p_payment_id;
+    return entry_id;
+  end if;
+
+  insert into ledger_entries (lease_id, entry_date, entry_type, description, amount, reverses_entry_id)
+  values (p.lease_id, p_entry_date, 'adjustment', p_description, -p.amount, p.reversal_entry_id)
+  returning id into entry_id;
+
+  update payments set reinstated_entry_id = entry_id where id = p.id;
   return entry_id;
 end $$;
 

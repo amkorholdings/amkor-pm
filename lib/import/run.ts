@@ -143,6 +143,8 @@ export async function runImport(
         end_date: date(r.end_date ?? '') ?? null,
         monthly_rent: rent,
         security_deposit: num(r.security_deposit ?? '') ?? 0,
+        // Buildium collected these deposits, so a later payment isn't mistaken for the deposit.
+        deposit_received_offline: num(r.security_deposit ?? '') ?? 0,
         status: ['pending', 'active', 'ended'].includes(r.status) ? r.status : 'active',
       });
     });
