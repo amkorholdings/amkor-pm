@@ -35,21 +35,17 @@ Things only the account owner can do. Steps in order.
    - `SUPABASE_SERVICE_ROLE_KEY`
    - `AGENT_API_TOKEN` (a long random string; store it in your password manager)
    - `NEXT_PUBLIC_SITE_URL` (the production URL)
-   - `STRIPE_SECRET_KEY`
-   - `STRIPE_WEBHOOK_SECRET`
-   - `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`
-   - `CRON_SECRET` (a long random string)
-3. Deploy.
+   - `CRON_SECRET` (a long random string; Vercel sends it to the daily payments job)
+   - `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV` (only for a bank that isn't on Increase)
+   Stripe and Increase keys go on the app's **Settings** page, not here.
+3. Deploy. `vercel.json` schedules `/api/cron/daily` every morning at 11:00 UTC (6am Eastern in winter, 7am in summer).
 
-## 3a. Stripe
+## 3a. Stripe and Increase
 
-1. In Stripe → Settings → Payment methods, turn on Cards and ACH Direct Debit (US bank account).
-2. Developers → Webhooks → add an endpoint at `<site-url>/api/stripe/webhook` with these events:
-   `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
-   `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.dispute.created`.
-3. Copy the secret key and the webhook signing secret into Vercel (above).
+See `docs/payments.md` for the launch checklist. In short: paste the keys on **Settings**, press **Connect Stripe**
+and **Connect Increase**, then link the account numbers on **Bank accounts**.
 
-## 3b. Unit bank accounts and Plaid
+## 3b. Plaid (only for a bank that isn't on Increase)
 
 1. Open one bank account per rentable unit. On each property page, enter each unit's account number as its
    deposit number. Tenants see it in the portal.

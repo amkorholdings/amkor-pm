@@ -9,7 +9,7 @@ export default async function LeasePage({ params }: { params: { id: string } }) 
   const { data: lease } = await supabase
     .from('leases')
     .select(
-      'id, start_date, end_date, monthly_rent, security_deposit, status, units(unit_number, properties(name)), lease_people(role, people(first_name, last_name))',
+      'id, start_date, end_date, monthly_rent, security_deposit, deposit_received_offline, status, units(unit_number, properties(name)), lease_people(role, people(first_name, last_name))',
     )
     .eq('id', params.id)
     .maybeSingle();
@@ -23,6 +23,13 @@ export default async function LeasePage({ params }: { params: { id: string } }) 
     .order('created_at');
 
   const balance = (entries ?? []).reduce((sum, e) => sum + Number(e.amount), 0);
+  const { data: owed } = await supabase.rpc('deposit_owed', { p_lease_id: params.id });
+  const { data: autopay } = await supabase
+    .from('autopay_enrollments')
+    .select('label, day_of_month, last_run_on, last_error')
+    .eq('lease_id', params.id)
+    .eq('active', true)
+    .maybeSingle();
   const unit = lease.units as unknown as { unit_number: string; properties: { name: string } };
   const tenants = (lease.lease_people ?? []).map(
     (lp) => {
@@ -44,6 +51,18 @@ export default async function LeasePage({ params }: { params: { id: string } }) 
     revalidatePath(`/leases/${params.id}`);
   }
 
+  // Security deposit already collected outside this app (in Buildium, or by hand). Payments only count toward
+  // the deposit until it's fully collected.
+  async function setDepositReceived(formData: FormData) {
+    'use server';
+    const { supabase } = await requireStaff();
+    const amount = Number(formData.get('deposit_received_offline'));
+    if (!Number.isFinite(amount) || amount < 0) return;
+    const { error } = await supabase.from('leases').update({ deposit_received_offline: amount }).eq('id', params.id);
+    if (error) throw new Error(error.message);
+    revalidatePath(`/leases/${params.id}`);
+  }
+
   return (
     <Shell title={`${unit.properties.name} · Unit ${unit.unit_number}`}>
       <p>
@@ -51,6 +70,21 @@ export default async function LeasePage({ params }: { params: { id: string } }) 
         {lease.start_date} to {lease.end_date ?? 'month to month'} · {lease.status}
       </p>
       <h2>Balance: ${balance.toFixed(2)} {balance > 0 ? '(owed)' : balance < 0 ? '(credit)' : ''}</h2>
+      <p className="muted">
+        Autopay: {autopay ? `${autopay.label}, day ${autopay.day_of_month}${autopay.last_error ? `. Last run failed: ${autopay.last_error}` : ''}` : 'off'}
+      </p>
+
+      <div className="card" style={{ maxWidth: 640 }}>
+        <strong>Security deposit</strong> ${Number(lease.security_deposit).toFixed(2)} · still owed ${Number(owed ?? 0).toFixed(2)}
+        <p className="muted" style={{ margin: '6px 0' }}>
+          Payments cover any deposit still owed first, and that part is moved to the Deposit Trust account. Enter what was collected
+          before this system (in Buildium or by hand).
+        </p>
+        <form action={setDepositReceived} style={{ display: 'flex', gap: 8, maxWidth: 420 }}>
+          <input name="deposit_received_offline" inputMode="decimal" defaultValue={Number(lease.deposit_received_offline).toFixed(2)} />
+          <button type="submit">Save</button>
+        </form>
+      </div>
 
       <table cellPadding={8} style={{ borderCollapse: 'collapse', width: '100%' }}>
         <thead>

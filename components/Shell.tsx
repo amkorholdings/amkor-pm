@@ -5,8 +5,10 @@ const NAV = [
   { href: '/properties', label: 'Properties' },
   { href: '/leases/new', label: 'New lease' },
   { href: '/deposits', label: 'Payments' },
-  { href: '/bank', label: 'Bank feed' },
+  { href: '/bank/increase', label: 'Bank accounts' },
+  { href: '/bank', label: 'Bank feed (Plaid)' },
   { href: '/import', label: 'Import' },
+  { href: '/settings', label: 'Settings' },
 ];
 
 export function Shell({ title, children }: { title: string; children: ReactNode }) {

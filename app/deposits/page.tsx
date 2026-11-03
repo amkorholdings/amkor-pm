@@ -13,7 +13,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: { e
   const { data: payments } = await supabase
     .from('payments')
     .select(
-      'id, lease_id, method, amount, status, received_date, deposit_reference, deposit_location, created_at, people(first_name, last_name)',
+      'id, lease_id, method, amount, fee_amount, deposit_portion, status, failure_reason, received_date, deposit_reference, deposit_location, autopay_id, created_at, people(first_name, last_name)',
     )
     .order('created_at', { ascending: false })
     .limit(50);
@@ -39,12 +39,11 @@ export default async function DepositsPage({ searchParams }: { searchParams: { e
 
   return (
     <Shell title="Payments">
-      <h2>Record an in-person deposit</h2>
+      <h2>Record a payment by hand</h2>
       <p className="muted">
-        Only for units whose bank account isn't on the bank feed yet. Deposits into accounts on the feed post on
-        their own each morning.
-        The deposit number is the unit's bank account number. The payment posts to the unit's active lease. Deposits
-        the 5am bank feed picks up are posted automatically and don't need to be entered here.
+        Only for money that didn't come through Stripe or a unit's Increase account number (for example cash handed to staff).
+        Stripe payments and transfers to linked Increase numbers post on their own. The account number is the unit's
+        rent account number; the payment posts to the unit's active lease.
       </p>
       {searchParams.error && <p className="error">{searchParams.error}</p>}
       <form action={addDeposit} style={{ display: 'grid', gap: '0.75rem', maxWidth: 420 }}>
@@ -59,7 +58,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: { e
         </select>
         <input name="received_date" type="date" required defaultValue={new Date().toISOString().slice(0, 10)} />
         <input name="reference" placeholder="Bank transaction id or money order / check number" />
-        <input name="location" placeholder="Where deposited (e.g. Truliant, or the shared branch name)" />
+        <input name="location" placeholder="Where it was received" />
         <button type="submit">Record deposit</button>
       </form>
 
@@ -86,9 +85,17 @@ export default async function DepositsPage({ searchParams }: { searchParams: { e
                     {person ? `${person.first_name} ${person.last_name}` : 'Lease'}
                   </Link>
                 </td>
-                <td>{METHOD_LABELS[p.method] ?? p.method}</td>
+                <td>
+                  {METHOD_LABELS[p.method] ?? p.method}
+                  {p.autopay_id ? ' · autopay' : ''}
+                  {Number(p.fee_amount) > 0 ? ` · card fee $${Number(p.fee_amount).toFixed(2)}` : ''}
+                  {Number(p.deposit_portion) > 0 ? ` · $${Number(p.deposit_portion).toFixed(2)} to deposit` : ''}
+                </td>
                 <td>{[p.deposit_location, p.deposit_reference].filter(Boolean).join(' · ')}</td>
-                <td>{p.status}</td>
+                <td className={p.status === 'failed' || p.status === 'returned' ? 'error' : undefined}>
+                  {p.status}
+                  {p.failure_reason ? ` (${p.failure_reason})` : ''}
+                </td>
                 <td style={{ textAlign: 'right' }}>{Number(p.amount).toFixed(2)}</td>
               </tr>
             );

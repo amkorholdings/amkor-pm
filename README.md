@@ -9,7 +9,7 @@ web app on Next.js, Supabase (Postgres + auth + storage), and Vercel.
 2. **Tenant ledger** — append-only charges, payments, credits, and adjustments per lease.
 3. **Buildium migration** — import from Buildium CSV exports (see `docs/migration.md`).
 4. **Tenant portal** — ledger view, payment details, profile.
-5. **Payments** — Stripe for card and ACH; in-person deposits by unit deposit number at Truliant or CO-OP Shared Branch, pulled from the bank by Plaid at 5am. (`supabase/migrations/0003_payments.sql`, `0004_bank_feed.sql`)
+5. **Payments** — Stripe card and ACH in the tenant portal, with a credit-card surcharge and autopay; every unit has an Increase rent number and deposit number, and money sent to them (Western Union, bank transfer, wire) posts to the lease by itself; security deposits are kept in the Deposit Trust account. (`supabase/migrations/0003_payments.sql`–`0005_increase_autopay_settings.sql`, `docs/payments.md`)
 6. **Listings** — syndicate to Zillow, Rent.com, Zumper, Facebook, and other free sites.
 
 ## Local setup
