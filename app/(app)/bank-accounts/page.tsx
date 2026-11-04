@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { requireStaff } from "@/lib/auth";
 import { audit } from "@/lib/audit";
 import { date, money } from "@/lib/format";
-import { increaseConfig, increaseList, type IncreaseAccount, type IncreaseAccountNumber } from "@/lib/increase";
+import { increaseConfig, increaseList, increaseRequest, type IncreaseAccount, type IncreaseAccountNumber } from "@/lib/increase";
 import { syncRecentInbound } from "@/lib/increase-inbound";
 import { parseName, suggestUnit, type UnitOption } from "@/lib/unit-match";
 import { Flash } from "@/components/ui";
@@ -11,6 +11,14 @@ import { Flash } from "@/components/ui";
 export const dynamic = "force-dynamic";
 const unitLabel = (u: UnitOption) => `${u.property_name} · ${u.unit_number}`;
 const STATUS: Record<string, string> = { posted: "Posted to lease", pending: "Settling", returned: "Returned", unlinked: "Needs a look", payout: "Not a tenant payment", error: "Needs a look" };
+const isUnitNumber = (n: IncreaseAccountNumber) => parseName(n.name).kind !== null;
+
+/** Linking numbers and blocking debits change where money goes, so only the manager can do them. */
+async function requireManager() {
+  const me = await requireStaff();
+  if (me.profile?.role !== "manager") redirect("/bank-accounts?error=Only+the+manager+can+change+bank+account+links");
+  return me;
+}
 
 type Sb = Awaited<ReturnType<typeof requireStaff>>["sb"];
 async function loadUnits(sb: Sb): Promise<UnitOption[]> {
@@ -45,7 +53,7 @@ export default async function BankAccounts({ searchParams }: { searchParams: Pro
 
   async function saveLinks(f: FormData) {
     "use server";
-    const { sb, user } = await requireStaff();
+    const { sb, user } = await requireManager();
     const c = await increaseConfig();
     if (!c) redirect("/bank-accounts?error=Increase+isn't+connected");
     const all = await increaseList<IncreaseAccountNumber>(c, "/account_numbers", { "status.in": "active" });
@@ -73,6 +81,26 @@ export default async function BankAccounts({ searchParams }: { searchParams: Pro
     redirect(`/bank-accounts?${q}`);
   }
 
+  async function blockDebits() {
+    "use server";
+    const { user } = await requireManager();
+    const c = await increaseConfig();
+    if (!c) redirect("/bank-accounts?error=Increase+isn't+connected");
+    const all = (await increaseList<IncreaseAccountNumber>(c, "/account_numbers", { "status.in": "active" })).filter(isUnitNumber);
+    let done = 0;
+    const failed: string[] = [];
+    for (const n of all) {
+      if (n.inbound_ach?.debit_status === "blocked") continue;
+      try { await increaseRequest(c, "PATCH", `/account_numbers/${n.id}`, { inbound_ach: { debit_status: "blocked" } }); done++; }
+      catch (e) { failed.push(`${n.name}: ${(e as Error).message}`); }
+    }
+    await audit(user.email ?? user.id, "bank.numbers.block_debits", "unit_bank_numbers", null, { done, failed: failed.length });
+    revalidatePath("/bank-accounts");
+    const q = new URLSearchParams({ message: `Blocked debits on ${done} more account numbers.` });
+    if (failed.length) q.set("error", failed.slice(0, 5).join("; "));
+    redirect(`/bank-accounts?${q}`);
+  }
+
   async function retry() {
     "use server";
     await requireStaff();
@@ -88,6 +116,7 @@ export default async function BankAccounts({ searchParams }: { searchParams: Pro
     const u = cur ? unitById.get(cur) : sug;
     return { n, value: u ? unitLabel(u) : "", linked: !!cur, suggested: !!sug };
   });
+  const open = numbers.filter((n) => isUnitNumber(n) && n.inbound_ach?.debit_status !== "blocked");
   const problems = (inbound ?? []).filter((r) => r.status === "unlinked" || r.status === "error");
 
   return (
@@ -108,6 +137,17 @@ export default async function BankAccounts({ searchParams }: { searchParams: Pro
         </div>
       )}
 
+      {open.length > 0 && (
+        <div className="card space-y-2 border-red-300">
+          <div className="h2">Block withdrawals on unit numbers ({open.length} open)</div>
+          <p className="text-sm text-slate-600">
+            Tenants see their unit&apos;s numbers, so anyone with them could set up an ACH debit to pull money out. Blocking debits stops that;
+            payments in (Western Union, bank transfers, wires) still work. Leave debits allowed on the STRIPE PAYOUTS number.
+          </p>
+          <form action={blockDebits}><button className="btn">Block debits on all RENT and DEP numbers</button></form>
+        </div>
+      )}
+
       <div className="card space-y-3">
         <div className="h2">Account numbers</div>
         <p className="text-sm text-slate-600">
@@ -117,11 +157,13 @@ export default async function BankAccounts({ searchParams }: { searchParams: Pro
         <form action={saveLinks} className="space-y-3">
           <datalist id="units">{units.map((u) => <option key={u.id} value={unitLabel(u)} />)}</datalist>
           <table className="table">
-            <thead><tr><th>Name in Increase</th><th>Account number</th><th>Account</th><th>Unit</th></tr></thead>
+            <thead><tr><th>Name in Increase</th><th>Account number</th><th>Account</th><th>Debits</th><th>Unit</th></tr></thead>
             <tbody>
               {rows.map(({ n, value, linked: isLinked, suggested: isSug }) => (
                 <tr key={n.id}>
                   <td>{n.name}</td><td className="font-mono">{n.account_number}</td><td>{acctName.get(n.account_id) ?? n.account_id}</td>
+                  <td className={n.inbound_ach?.debit_status === "blocked" ? "text-emerald-700" : isUnitNumber(n) ? "text-red-700" : ""}>{n.inbound_ach?.debit_status === "blocked" ? "Blocked" : "Allowed"}</td>
+                  <td className={n.inbound_ach?.debit_status === "blocked" ? "text-emerald-700" : isUnitNumber(n) ? "text-red-700" : ""}>{n.inbound_ach?.debit_status === "blocked" ? "Blocked" : "Allowed"}</td>
                   <td>
                     <input name={`link_${n.id}`} list="units" defaultValue={value} placeholder="Pick a unit" className="input min-w-[16rem]" />
                     {isSug && <span className="ml-2 text-xs text-amber-700">suggested</span>}

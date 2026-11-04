@@ -23,13 +23,20 @@ export async function feeSettings(db: Db = supabaseAdmin()): Promise<FeeSettings
   };
 }
 
-/** What's owed now, less bank payments still clearing, so nobody is asked for the same money twice. */
-export async function amountDueCents(db: Db, leaseId: string): Promise<number> {
+/**
+ * What's owed now, less payments already on their way, so nobody is asked for the same money twice: bank payments
+ * clearing, and attempts whose result isn't known yet ("checking"). For autopay, a card payment the tenant started
+ * in the last day (for example waiting on a bank's confirmation screen) counts too.
+ */
+export async function amountDueCents(db: Db, leaseId: string, o: { forAutopay?: boolean } = {}): Promise<number> {
   const { data: bal } = await db.from("lease_balances").select("balance").eq("lease_id", leaseId).single();
-  const { data: clearing } = await db.from("portal_checkouts").select("base_cents").eq("lease_id", leaseId).eq("status", "processing");
+  const { data: onWay } = await db.from("portal_checkouts").select("base_cents, status, created_at").eq("lease_id", leaseId)
+    .in("status", o.forAutopay ? ["processing", "checking", "started"] : ["processing", "checking"]);
+  const dayAgo = Date.now() - 86400000;
   const owed = Math.round(Number(bal?.balance ?? 0) * 100);
-  const onTheWay = (clearing ?? []).reduce((s, c) => s + Number(c.base_cents), 0);
-  return Math.max(0, owed - onTheWay);
+  const pending = (onWay ?? []).filter((c) => c.status !== "started" || new Date(c.created_at).getTime() > dayAgo)
+    .reduce((s, c) => s + Number(c.base_cents), 0);
+  return Math.max(0, owed - pending);
 }
 
 async function ensureCustomer(db: Db, tenantId: string): Promise<string> {
@@ -265,6 +272,10 @@ export async function saveEnrollment(setupIntentId: string): Promise<string> {
   const { data: canceledAfter } = await db.from("autopay_enrollments").select("id").eq("lease_id", lease_id)
     .gt("canceled_at", new Date(si.created * 1000).toISOString()).limit(1);
   if (canceledAfter?.length) return label;
+  // A slow bank verification finishing after the tenant already set up a newer method doesn't replace it.
+  const { data: newer } = await db.from("autopay_enrollments").select("id").eq("lease_id", lease_id).eq("active", true)
+    .gt("created_at", new Date(si.created * 1000).toISOString()).limit(1);
+  if (newer?.length) return label;
 
   await db.from("autopay_enrollments").update({ active: false, canceled_at: new Date().toISOString() }).eq("lease_id", lease_id).eq("active", true);
   const { error } = await db.from("autopay_enrollments").insert({
@@ -284,45 +295,53 @@ export async function cancelAutopay(leaseId: string, actor: string) {
 }
 
 /**
- * Charges every autopay due today, after the morning's rent charges are posted. Each enrollment is claimed for
- * the day first; a later run that day picks up any enrollment a cut-off run claimed but never charged, and Stripe's
- * idempotency key (autopay-<id>-<date>) stops a second charge if both get that far.
+ * Charges every autopay due today, after the morning's rent charges are posted. The day's attempt is claimed by
+ * inserting its checkout row (unique per enrollment and day), so overlapping runs can't both start one. A run that
+ * finds the day's row still "started" (an earlier run was cut off) finishes it with the same amounts and the same
+ * Stripe idempotency key, so the tenant is charged at most once.
  */
 export async function runAutopay(asOf = today()) {
   const db = supabaseAdmin();
   const day = Number(asOf.slice(8, 10));
   const fees = await feeSettings(db);
   const { data: due } = await db.from("autopay_enrollments")
-    .select("id, lease_id, tenant_id, stripe_payment_method_id, method_type, card_funding, label, last_run_on")
+    .select("id, lease_id, tenant_id, stripe_payment_method_id, method_type, card_funding, label")
     .eq("active", true).eq("day_of_month", day);
   const out = { charged: 0, nothing_due: 0, failed: 0, skipped: 0 };
 
   for (const e of due ?? []) {
-    const { data: claimed } = await db.from("autopay_enrollments").update({ last_run_on: asOf, last_error: null })
-      .eq("id", e.id).or(`last_run_on.is.null,last_run_on.lt.${asOf}`).select("id").maybeSingle();
-    if (!claimed) {
-      const { data: started } = await db.from("portal_checkouts").select("id").eq("autopay_id", e.id).gte("created_at", `${asOf}T00:00:00-05:00`).limit(1);
-      if (e.last_run_on !== asOf || started?.length) { out.skipped++; continue; }
-    }
     const { data: lease } = await db.from("leases").select("status, units(unit_number, properties(name))").eq("id", e.lease_id).single();
     if (!lease || !["active", "eviction"].includes(lease.status)) {
       await cancelAutopay(e.lease_id, "system");
       out.skipped++;
       continue;
     }
-    const base = await amountDueCents(db, e.lease_id);
-    if (base < 100) { out.nothing_due++; continue; }
-    const fee = surchargeCents(base, { type: e.method_type === "card" ? "card" : "us_bank_account", card: { funding: e.card_funding } }, fees);
-    const { data: co, error } = await db.from("portal_checkouts").insert({
-      lease_id: e.lease_id, tenant_id: e.tenant_id, method: e.method_type === "card" ? "card" : "ach",
-      base_cents: base, fee_cents: fee, status: "started", payment_label: e.label, autopay_id: e.id,
-    }).select("id").single();
-    if (error) {
-      await db.from("autopay_enrollments").update({ last_error: error.message, last_run_on: null }).eq("id", e.id);
-      await paymentAlert({ key: `autopay-start-${e.id}-${asOf}`, priority: "high", tenantId: e.tenant_id, headline: "Autopay couldn't start", detail: error.message, link: `/leases/${e.lease_id}` });
-      out.failed++;
-      continue;
+    let co: { id: string; base_cents: number; fee_cents: number } | null = null;
+    const { data: today_ } = await db.from("portal_checkouts").select("id, base_cents, fee_cents, status, stripe_payment_intent_id")
+      .eq("autopay_id", e.id).eq("autopay_run_on", asOf).maybeSingle();
+    if (today_) {
+      if (today_.status !== "started" || today_.stripe_payment_intent_id) { out.skipped++; continue; }
+      co = today_;
+    } else {
+      const base = await amountDueCents(db, e.lease_id, { forAutopay: true });
+      if (base < 100) { out.nothing_due++; continue; }
+      const fee = surchargeCents(base, { type: e.method_type === "card" ? "card" : "us_bank_account", card: { funding: e.card_funding } }, fees);
+      const { data: ins, error } = await db.from("portal_checkouts").insert({
+        lease_id: e.lease_id, tenant_id: e.tenant_id, method: e.method_type === "card" ? "card" : "ach",
+        base_cents: base, fee_cents: fee, status: "started", payment_label: e.label, autopay_id: e.id, autopay_run_on: asOf,
+      }).select("id, base_cents, fee_cents").single();
+      if (error) {
+        if (/duplicate|unique/i.test(error.message)) { out.skipped++; continue; } // another run has it
+        await db.from("autopay_enrollments").update({ last_error: error.message }).eq("id", e.id);
+        await paymentAlert({ key: `autopay-start-${e.id}-${asOf}`, priority: "high", tenantId: e.tenant_id, headline: "Autopay couldn't start", detail: error.message, link: `/leases/${e.lease_id}` });
+        out.failed++;
+        continue;
+      }
+      co = ins;
     }
+    await db.from("autopay_enrollments").update({ last_run_on: asOf, last_error: null }).eq("id", e.id);
+    const base = Number(co.base_cents);
+    const fee = Number(co.fee_cents);
     const unit = lease.units as unknown as { unit_number: string; properties: { name: string } } | null;
     let r: PayResult;
     try {
@@ -334,7 +353,7 @@ export async function runAutopay(asOf = today()) {
           description: description(unit ? `${unit.properties.name} #${unit.unit_number}` : "", base, fee, true),
           metadata: { checkout_id: co.id, lease_id: e.lease_id, tenant_id: e.tenant_id, autopay_id: e.id, base_cents: String(base), fee_cents: String(fee), source: "amkor-pm autopay" },
         },
-        { idempotencyKey: `autopay-${e.id}-${asOf}` },
+        { idempotencyKey: `autopay-${co.id}` },
       );
       r = await settle(db, co.id, pi);
       if (r.status === "requires_action") {

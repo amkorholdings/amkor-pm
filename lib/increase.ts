@@ -51,7 +51,7 @@ export async function increaseList<T>(cfg: IncreaseConfig, path: string, query: 
 }
 
 export type IncreaseAccount = { id: string; name: string; status: string };
-export type IncreaseAccountNumber = { id: string; account_id: string; name: string; account_number: string; routing_number: string; status: string };
+export type IncreaseAccountNumber = { id: string; account_id: string; name: string; account_number: string; routing_number: string; status: string; inbound_ach?: { debit_status?: string } };
 export type IncreaseEvent = { id: string; category: string; associated_object_type: string; associated_object_id: string; created_at: string };
 
 /**

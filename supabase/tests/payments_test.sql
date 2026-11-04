@@ -79,4 +79,34 @@ begin
   raise notice 'PAYMENTS RLS PASSED';
 end $$;
 reset role;
+
+-- Staff who aren't the manager can't relink numbers or change payment settings; other settings still save.
+update profiles set role = 'staff', tenant_id = null where id = '00000000-0000-0000-0000-0000000000b1';
+grant insert, update, delete on unit_bank_numbers, settings to authenticated;
+set local role authenticated;
+do $$
+begin
+  begin
+    update settings set card_fee_percent = 3 where id = 1;
+    raise 'staff changed the card fee';
+  exception when raise_exception then
+    if sqlerrm not like 'Only the manager%' then raise; end if;
+  end;
+  update settings set cash_payment_note = cash_payment_note where id = 1;
+  delete from unit_bank_numbers;
+  if (select count(*) from unit_bank_numbers) <> 2 then raise 'staff deleted bank number links'; end if;
+  raise notice 'PAYMENTS MANAGER GUARD PASSED';
+end $$;
+reset role;
+
+-- A former tenant no longer sees the unit's numbers.
+update profiles set role = 'tenant', tenant_id = '00000000-0000-0000-0000-0000000000a3' where id = '00000000-0000-0000-0000-0000000000b1';
+update leases set status = 'ended' where id = '00000000-0000-0000-0000-0000000000a4';
+set local role authenticated;
+do $$
+begin
+  if (select count(*) from unit_bank_numbers) <> 0 then raise 'former tenant still sees bank numbers'; end if;
+  raise notice 'PAYMENTS FORMER TENANT PASSED';
+end $$;
+reset role;
 rollback;

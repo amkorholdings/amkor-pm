@@ -86,7 +86,24 @@ export async function processInbound(t: Inbound, cfg: IncreaseConfig): Promise<s
     return t.state === "failed" ? "returned" : "posted";
   }
   if (t.state === "failed") { await upsertRow(db, t, "returned"); return "returned"; }
-  if (!t.credit) { await upsertRow(db, t, "payout", { error: "Money out; not a tenant payment" }); return "payout"; }
+  if (!t.credit) {
+    // Money pulled out with an ACH debit. Fine on the Stripe payouts number (Stripe can debit it); anywhere else,
+    // especially a unit's number or the trust account, someone may be using the numbers to take money.
+    const { data: unitNum } = t.account_number_id
+      ? await db.from("unit_bank_numbers").select("unit_id").eq("increase_account_number_id", t.account_number_id).maybeSingle()
+      : { data: null };
+    const suspicious = !!unitNum || (!!t.account_id && t.account_id === cfg.trust) || !NOT_TENANT.test(t.sender);
+    const { data: seenBefore } = await db.from("increase_inbound").select("id").eq("increase_object_id", t.id).maybeSingle();
+    await upsertRow(db, t, suspicious ? "error" : "payout", { error: suspicious ? "Money was pulled out of this account by an ACH debit" : "Money out; not a tenant payment" });
+    if (suspicious && !seenBefore) { // alert once, even though the daily catch-up sees it again
+      await paymentAlert({
+        key: `debit-${t.id}`, priority: "high", link: "/bank-accounts",
+        headline: `${money(t.amount)} was pulled out of ${unitNum ? "a unit's account number" : t.account_id === cfg.trust ? "the Deposit Trust account" : "an Increase account"} by an ACH debit`,
+        detail: `${t.description}. If you didn't authorize it, return it in Increase right away (you have 2 banking days for a business account). Then click "Block debits" on the Bank accounts page.`,
+      });
+    }
+    return suspicious ? "debit" : "payout";
+  }
 
   const { data: num } = t.account_number_id
     ? await db.from("unit_bank_numbers").select("unit_id, kind").eq("increase_account_number_id", t.account_number_id).maybeSingle()
@@ -165,7 +182,7 @@ export async function syncRecentInbound(days = 7) {
   for (const [type, s] of Object.entries(SOURCES)) {
     for (const o of await increaseList<Obj>(cfg, s.path, { "created_at.after": after })) await run(type, o);
   }
-  const { data: stuck } = await db.from("increase_inbound").select("increase_object_id, object_type").in("status", ["unlinked", "pending", "error"]).limit(300);
+  const { data: stuck } = await db.from("increase_inbound").select("increase_object_id, object_type").in("status", ["unlinked", "pending", "error"]).gt("amount", 0).limit(300);
   for (const r of stuck ?? []) {
     if (seen.has(r.increase_object_id) || !SOURCES[r.object_type]) continue;
     try { await run(r.object_type, await increaseRequest<Obj>(cfg, "GET", `${SOURCES[r.object_type].path}/${r.increase_object_id}`)); }

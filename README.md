@@ -67,10 +67,10 @@ Tick **Can write** only for agents that should post charges or payments.
 
 ### 7. Payments: Stripe and Increase (launch checklist)
 Keys are typed into **Settings → Online payments** and **Settings → Bank (Increase)**. They are stored encrypted; nothing goes in Vercel except `CRON_SECRET` (and optionally `SETTINGS_ENCRYPTION_KEY`).
-1. **Database:** run `supabase/migrations/0014_payments_increase.sql` in the Supabase SQL editor.
+1. **Database:** run `supabase/migrations/0014_payments_increase.sql`, then `0015_payments_hardening.sql`, in the Supabase SQL editor.
 2. **Vercel:** set `CRON_SECRET` (any long random text) if it isn't set, then redeploy. The crons in `vercel.json` need it.
 3. **Increase:** create one more account number on the Operating account named `STRIPE PAYOUTS`. In Increase, create an API key, paste it in **Settings → Bank (Increase)**, then click **Connect Increase** (it picks the Operating and Deposit Trust accounts and sets up the webhook).
-4. **Bank accounts page:** check the suggested unit for each `RENT ·` / `DEP ·` number and click **Save links**. From then on, money sent to a unit's number posts to its lease by itself.
+4. **Bank accounts page:** check the suggested unit for each `RENT ·` / `DEP ·` number and click **Save links**. From then on, money sent to a unit's number posts to its lease by itself. Then click **Block debits on all RENT and DEP numbers**, so nobody can use a unit's numbers to pull money out (leave debits allowed on `STRIPE PAYOUTS`). Linking and blocking are manager-only.
 5. **Stripe:** under *Settings → Payouts*, set the payout bank to the `STRIPE PAYOUTS` number. Under *Payment methods*, turn on Cards and ACH Direct Debit. Copy the secret key, publishable key into **Settings → Online payments**, then click **Connect Stripe** (it creates the webhook and saves its secret).
 6. **Test:** with Stripe test keys first, pay with `4242 4242 4242 4242` and a test bank, set up autopay on a test lease, and check the ledger. Then switch to the live keys and click **Connect Stripe** again.
 7. **Card fee:** leave it at 0% until 30 days after you notify Visa/Mastercard (and Stripe) that you will surcharge; then set it (3% max, credit cards only, never more than the card cost). Debit, prepaid and bank payments are never charged a fee.
