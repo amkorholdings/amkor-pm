@@ -65,18 +65,21 @@ Open the site, click **Create an account**, and sign up with your email. Confirm
 In the app, go to **Settings → Agent API keys** and create one key per agent (Collin, Leah, Make).
 Tick **Can write** only for agents that should post charges or payments.
 
-### 7. Stripe (turns on portal payments)
-1. In Stripe, go to **Developers → API keys** and copy the **Secret key** (`sk_live_…`) into Vercel as `STRIPE_SECRET_KEY`. (Use the test key first if you want to try it with Stripe's test cards.)
-2. Go to **Developers → Webhooks → Add endpoint**. Endpoint URL: `https://portal.amkorholdings.com/api/stripe/webhook`. Select these events:
-   `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.dispute.created`.
-3. Open the new endpoint, click **Reveal** under *Signing secret*, and put it in Vercel as `STRIPE_WEBHOOK_SECRET`.
-4. In Vercel, **Redeploy**. Settings → *Online payments* should now say Stripe is connected.
-   ACH must be enabled in Stripe (**Settings → Payment methods → ACH Direct Debit**) — it already is on the Amkor account.
+### 7. Payments: Stripe and Increase (launch checklist)
+Keys are typed into **Settings → Online payments** and **Settings → Bank (Increase)**. They are stored encrypted; nothing goes in Vercel except `CRON_SECRET` (and optionally `SETTINGS_ENCRYPTION_KEY`).
+1. **Database:** run `supabase/migrations/0014_payments_increase.sql` in the Supabase SQL editor.
+2. **Vercel:** set `CRON_SECRET` (any long random text) if it isn't set, then redeploy. The crons in `vercel.json` need it.
+3. **Increase:** create one more account number on the Operating account named `STRIPE PAYOUTS`. In Increase, create an API key, paste it in **Settings → Bank (Increase)**, then click **Connect Increase** (it picks the Operating and Deposit Trust accounts and sets up the webhook).
+4. **Bank accounts page:** check the suggested unit for each `RENT ·` / `DEP ·` number and click **Save links**. From then on, money sent to a unit's number posts to its lease by itself.
+5. **Stripe:** under *Settings → Payouts*, set the payout bank to the `STRIPE PAYOUTS` number. Under *Payment methods*, turn on Cards and ACH Direct Debit. Copy the secret key, publishable key into **Settings → Online payments**, then click **Connect Stripe** (it creates the webhook and saves its secret).
+6. **Test:** with Stripe test keys first, pay with `4242 4242 4242 4242` and a test bank, set up autopay on a test lease, and check the ledger. Then switch to the live keys and click **Connect Stripe** again.
+7. **Card fee:** leave it at 0% until 30 days after you notify Visa/Mastercard (and Stripe) that you will surcharge; then set it (3% max, credit cards only, never more than the card cost). Debit, prepaid and bank payments are never charged a fee.
+8. **Cut over:** turn off Buildium ePay and update the amkorholdings.com pay page to link to the portal.
 
 ---
 
 ## Daily automation
-Vercel calls `/api/cron/daily` every morning (10:00 UTC, about 6 AM Eastern). It does two things:
+Vercel calls `/api/cron/daily` every morning (10:00 UTC, about 6 AM Eastern), then `/api/cron/payments?part=billing` at 10:30 (charges autopay, settles any card/ACH payment whose webhook was missed) and `?part=bank` at 11:30 (picks up missed bank transfers, matches Stripe payouts, moves security deposits into the Deposit Trust account). The daily job does two things:
 1. **Posts recurring charges** (rent, pet rent, lot rent…) that are due. It's safe to run repeatedly, because a charge never posts twice.
 2. **Adds late fees** to rent still unpaid after the lease's grace period, once per rent charge.
 
@@ -89,10 +92,11 @@ An overpayment shows as a credit (negative) balance and applies to the next char
 
 ## Resident portal
 - **Getting tenants in:** add the tenant's email on their page, then click **Send portal invite**. Anyone who signs up with an email that matches a tenant on file is linked automatically; you can also link an existing login from the tenant page.
-- **Paying:** the tenant picks bank (ACH) or card, sees the fee before checkout, and pays on Stripe's secure page. The payment posts to their ledger when Stripe confirms it (card: immediately; ACH: when it clears, 3–5 business days — shown as "processing" until then).
-- **Fees (payer covers everything):** card = 2.9% + 30¢ grossed up; bank = max($2.49, min($6.50, 0.8% capped at $5 + $1.50 verification, grossed up)). Same formulas as the amkorholdings.com pay page. Examples: $1,000 → $6.50 bank / $30.18 card.
-- **Cash / money order:** the payment page shows the unit's Truliant deposit account (set it on the unit page under *Cash / money order deposit account*) and the shared-branch instructions from Settings. Those payments are recorded by the office with **Record payment**.
-- **Disputes / chargebacks** automatically mark the payment as returned.
+- **Paying:** the tenant pays the balance due (or another amount) by card or bank account inside the portal; the fee, if any, is shown before they confirm. Card payments post at once; bank (ACH) payments show as processing and post when they clear (about 4 business days). Bank payments are free.
+- **Autopay:** the tenant saves a card or bank account and picks a day; the balance due is charged that day each month. Failures go on the dashboard.
+- **Cash (Western Union) and bank transfers:** the payment page shows the unit's Increase rent and deposit account numbers. Money sent there posts to the lease automatically, with no memo needed.
+- **Security deposits:** deposit charges are paid first; the deposit part of any payment is moved to the Deposit Trust account automatically.
+- **Refunds, returns, disputes / chargebacks** automatically mark the payment as returned (and a won dispute restores it). Each shows on the dashboard.
 
 ## Listings & syndication
 1. On a unit, add photos (they're resized automatically), set the market rent, deposit and available date, tick **Advertise this unit**, and save. Vacant and rehab units that are advertised appear on `/listings` and in all feeds; a unit drops out automatically when a lease starts.
