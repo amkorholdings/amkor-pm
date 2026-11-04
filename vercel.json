@@ -1,0 +1,12 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/daily",
+      "schedule": "0 10 * * *"
+    },
+    {
+      "path": "/api/cron/sync-make",
+      "schedule": "50 9 * * *"
+    }
+  ]
+}
