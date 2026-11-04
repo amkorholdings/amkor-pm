@@ -8,16 +8,16 @@ export const dynamic = "force-dynamic";
 
 const SITES = [
   {
-    name: "Zillow, Trulia, HotPads", feed: "/feeds/zillow.xml", cost: "Free for rentals (Zillow may charge some landlords per listing; ask)",
-    how: "Fill in the Rentals Feed Integrations intake form on zillowgroup.com (developers → Rentals feed integrations) with the feed link, or email rentalfeedinquiries@zillowgroup.com. Zillow tests the feed on real listings for about 4–6 weeks before turning it on.",
+    name: "Zillow, Trulia, HotPads", feed: "/feeds/zillow.xml", cost: "Free",
+    how: "Fill in Zillow's Rentals Integrations intake form (zillowgroup.com → Developers → Rentals feed integrations) with the feed link. After approval Zillow tests the feed on your real listings for about 4–6 weeks, then it goes live.",
   },
   {
     name: "Apartments.com network (Apartments.com, Homes.com, ForRent, ApartmentFinder, ApartmentHomeLiving)", feed: "/feeds/mits.xml", cost: "Free basic listings for small landlords; paid ads optional",
     how: "Request a data feed at apartments.com/advertise/advfeeds or email industryrelations@apartments.com with the feed link.",
   },
   {
-    name: "Zumper (also PadMapper)", feed: "/feeds/mits.xml", cost: "Free basic listings",
-    how: "Apply through Zumper's feed partner program with the feed link. Each home needs an address, at least 1 photo and a description of 50+ characters.",
+    name: "Zumper (also PadMapper)", feed: "/feeds/mits.xml", cost: "Free to post by hand; feeds are for 50+ properties or paid (feeds@zumper.com)",
+    how: "Zumper only takes free custom feeds from companies with 50+ properties (directlistings@zumper.com). Until then, post on zumper.com by hand with the For rent kit below. Each home needs a phone, email, at least 1 photo and a 50+ character description.",
   },
   {
     name: "Facebook Marketplace, Craigslist", feed: null, cost: "Free",
