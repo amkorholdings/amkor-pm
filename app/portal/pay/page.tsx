@@ -2,83 +2,80 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireTenant } from "@/lib/auth";
 import { money } from "@/lib/format";
-import { fromCents, quote } from "@/lib/fees";
+import { getSecrets } from "@/lib/secrets";
 import { stripeConfigured } from "@/lib/stripe";
+import { amountDueCents, feeSettings } from "@/lib/payments";
+import { supabaseAdmin } from "@/lib/supabase/admin";
 import { Flash } from "@/components/ui";
-import { startCheckout } from "./actions";
+import { PayPanel } from "@/components/pay-panel";
 import type { LeaseRef } from "@/lib/types";
 
-export default async function Pay({ searchParams }: { searchParams: Promise<{ lease?: string; error?: string; cancelled?: string; amount?: string }> }) {
-  const { lease: leaseId, error, cancelled, amount } = await searchParams;
+export default async function Pay({ searchParams }: { searchParams: Promise<{ lease?: string; error?: string; message?: string }> }) {
+  const { lease: leaseId, error, message } = await searchParams;
   const { sb } = await requireTenant();
   if (!leaseId) notFound();
-  const { data: lease } = await sb.from("leases").select("id, status, units(id, unit_number, properties(name))").eq("id", leaseId).returns<LeaseRef[]>().maybeSingle();
+  // RLS: only the tenant's own lease is found.
+  const { data: lease } = await sb.from("leases").select("id, status, rent_amount, rent_due_day, units(id, unit_number, properties(name))").eq("id", leaseId).returns<(LeaseRef & { rent_amount: number; rent_due_day: number })[]>().maybeSingle();
   if (!lease || lease.status === "ended") notFound();
-  const [{ data: bal }, { data: settings }, { data: acct }] = await Promise.all([
-    sb.from("lease_balances").select("balance").eq("lease_id", leaseId).single(),
-    sb.from("settings").select("cash_payment_note, contact_phone").eq("id", 1).single(),
+  const open = ["active", "eviction"].includes(lease.status);
+
+  const [{ data: settings }, { data: numbers }, { data: oldAccount }, { data: autopay }] = await Promise.all([
+    sb.from("portal_settings").select("cash_payment_note, contact_phone, company_name").maybeSingle(),
+    sb.from("unit_bank_numbers").select("kind, account_number, routing_number").eq("unit_id", lease.units.id),
     sb.from("unit_payment_accounts").select("institution, account_name, account_number, notes").eq("unit_id", lease.units.id).maybeSingle(),
+    sb.from("autopay_enrollments").select("label, day_of_month, last_error").eq("lease_id", leaseId).eq("active", true).maybeSingle(),
   ]);
-  const balanceCents = Math.max(0, Math.round(Number(bal?.balance ?? 0) * 100));
-  const defaultCents = amount ? Math.round(Number(amount) * 100) : balanceCents;
-  const preview = defaultCents >= 100 ? { card: quote(defaultCents, "card"), ach: quote(defaultCents, "ach") } : null;
-  const online = stripeConfigured();
+  // Lease ownership was checked above; the service role reads clearing payments for the balance-due math.
+  const due = await amountDueCents(supabaseAdmin(), leaseId);
+  const online = await stripeConfigured();
+  const publishableKey = online ? (await getSecrets()).stripe_publishable_key : null;
+  const fees = await feeSettings();
+  const rent = numbers?.find((n) => n.kind === "rent");
+  const deposit = numbers?.find((n) => n.kind === "deposit");
 
   return (
     <div className="space-y-6">
       <Link href="/portal" className="link text-sm">← Back</Link>
       <h1 className="h1">Make a payment — {lease.units.properties.name} #{lease.units.unit_number}</h1>
-      <Flash error={error ?? (cancelled ? "Payment cancelled — nothing was charged." : undefined)} />
+      <Flash error={error} message={message} />
+      <div className="text-sm text-slate-600">Balance due: <span className="font-semibold text-slate-900">{money(due / 100)}</span>
+        <span className="text-xs text-slate-500"> (payments are applied to the oldest charges first)</span></div>
 
-      <form action={startCheckout} className="card space-y-4">
-        <input type="hidden" name="lease_id" value={lease.id} />
-        <div className="text-sm text-slate-600">Balance due: <span className="font-semibold text-slate-900">{money(balanceCents / 100)}</span></div>
-        <div>
-          <label className="label">Amount to pay</label>
-          <div className="flex items-center gap-2">
-            <span className="text-slate-500">$</span>
-            <input name="amount" type="number" step="0.01" min="1" defaultValue={defaultCents >= 100 ? fromCents(defaultCents) : ""} className="input max-w-[12rem]" required />
-            <button formAction="/portal/pay" formMethod="get" className="btn-ghost" name="lease" value={lease.id}>Update fee</button>
-          </div>
-        </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4 hover:border-emerald-600">
-            <input type="radio" name="method" value="ach" defaultChecked className="mt-1" />
-            <div>
-              <div className="font-medium">Bank account (ACH)</div>
-              <div className="text-xs text-slate-500">Lowest fee. Clears in 3–5 business days.</div>
-              {preview && <div className="mt-1 text-sm">Fee {money(preview.ach.feeCents / 100)} · Total <span className="font-semibold">{money(preview.ach.totalCents / 100)}</span></div>}
-            </div>
-          </label>
-          <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 p-4 hover:border-emerald-600">
-            <input type="radio" name="method" value="card" className="mt-1" />
-            <div>
-              <div className="font-medium">Debit or credit card</div>
-              <div className="text-xs text-slate-500">Posts right away.</div>
-              {preview && <div className="mt-1 text-sm">Fee {money(preview.card.feeCents / 100)} · Total <span className="font-semibold">{money(preview.card.totalCents / 100)}</span></div>}
-            </div>
-          </label>
-        </div>
-        <p className="text-xs text-slate-500">The convenience fee covers the payment processor's charges so your full payment amount is applied to your account. Your payment is applied to the oldest charges first.</p>
-        {online
-          ? <button className="btn">Continue to secure checkout</button>
-          : <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Online payments aren&apos;t turned on yet. Please use the cash option below or call the office.</div>}
-      </form>
+      {open && (
+        <PayPanel
+          leaseId={lease.id} publishableKey={publishableKey} amountDueCents={due} rentCents={Math.round(Number(lease.rent_amount) * 100)}
+          feePercent={fees.percent} rentDueDay={Number(lease.rent_due_day)}
+          autopay={autopay ? { label: autopay.label, day: autopay.day_of_month, lastError: autopay.last_error } : null}
+        />
+      )}
 
       <div className="card space-y-2">
-        <div className="h2">Pay by cash, money order or cashier&apos;s check</div>
-        <p className="text-sm text-slate-600">{settings?.cash_payment_note}</p>
-        {acct ? (
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-            <dt className="text-slate-500">Institution</dt><dd>{acct.institution}</dd>
-            <dt className="text-slate-500">Account holder</dt><dd>{acct.account_name}</dd>
-            <dt className="text-slate-500">Your unit&apos;s account #</dt><dd className="font-mono font-semibold">{acct.account_number}</dd>
-            {acct.notes && <><dt className="text-slate-500">Note</dt><dd>{acct.notes}</dd></>}
-          </dl>
+        <div className="h2">Pay with cash or from your bank</div>
+        {rent ? (
+          <>
+            <p className="text-sm text-slate-600">{settings?.cash_payment_note}</p>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+              <dt className="text-slate-500">Receiver name</dt><dd>{settings?.company_name || "Amkor Holdings, LLC"}</dd>
+              <dt className="text-slate-500">Bank</dt><dd>Increase Bank</dd>
+              <dt className="text-slate-500">Routing number</dt><dd className="font-mono">{rent.routing_number}</dd>
+              <dt className="text-slate-500">Account number for rent</dt><dd className="font-mono font-semibold">{rent.account_number}</dd>
+              {deposit && <><dt className="text-slate-500">Account number for your security deposit</dt><dd className="font-mono">{deposit.account_number}</dd></>}
+            </dl>
+            <p className="text-xs text-slate-500">These numbers belong to your home, so your payment is credited to you automatically. Keep your receipt.</p>
+          </>
+        ) : oldAccount ? (
+          <>
+            <p className="text-sm text-slate-600">{settings?.cash_payment_note}</p>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+              <dt className="text-slate-500">Institution</dt><dd>{oldAccount.institution}</dd>
+              <dt className="text-slate-500">Account holder</dt><dd>{oldAccount.account_name}</dd>
+              <dt className="text-slate-500">Your unit&apos;s account #</dt><dd className="font-mono font-semibold">{oldAccount.account_number}</dd>
+              {oldAccount.notes && <><dt className="text-slate-500">Note</dt><dd>{oldAccount.notes}</dd></>}
+            </dl>
+          </>
         ) : (
-          <p className="text-sm text-slate-500">Your unit&apos;s deposit account number isn&apos;t set up yet — call or text the office{settings?.contact_phone ? ` at ${settings.contact_phone}` : ""} before making a cash deposit.</p>
+          <p className="text-sm text-slate-500">Your home&apos;s account numbers aren&apos;t set up yet. Call or text the office{settings?.contact_phone ? ` at ${settings.contact_phone}` : ""}.</p>
         )}
-        <p className="text-xs text-slate-500">Keep your deposit receipt. Cash deposits are posted to your ledger by the office, usually within one business day.</p>
       </div>
     </div>
   );

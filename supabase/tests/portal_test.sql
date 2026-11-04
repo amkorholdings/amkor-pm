@@ -42,7 +42,8 @@ set local role authenticated;
 set local request.jwt.claim.sub = '00000000-0000-0000-0000-0000000000a2';
 do $$ begin
   if (select account_number from unit_payment_accounts) <> '123456789' then raise 'tenant cannot see own unit account'; end if;
-  if (select count(*) from settings) <> 1 then raise 'tenant cannot read settings'; end if;
+  if (select count(*) from settings) <> 0 then raise 'tenant can read all settings'; end if;
+  if (select count(*) from portal_settings) <> 1 then raise 'tenant cannot read portal settings'; end if;
   raise notice 'TENANT PORTAL RLS PASSED';
 end $$;
 set local request.jwt.claim.sub = '00000000-0000-0000-0000-0000000000a3';

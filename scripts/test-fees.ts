@@ -1,21 +1,27 @@
-// Checks the fee math against the examples documented for the amkorholdings.com pay page.
-import { feeCents } from "../lib/fees";
-const cases: [number, "card" | "ach", number][] = [
-  [100000, "ach", 650], [100000, "card", 3018], [25000, "ach", 353], [10000, "card", 330], [100, "ach", 249],
+// Credit card surcharge: credit only, capped at the lower of the setting and the card cost.
+import { surchargeCents } from "../lib/fees";
+const f = (percent: number) => ({ percent, cost: { percent: 2.9, fixed: 0.3 } });
+const credit = { type: "card", card: { funding: "credit" } };
+const cases: [string, number, { type: string; card?: { funding: string } }, number, number][] = [
+  ["credit capped at cost", 97500, credit, 3, 2858],
+  ["credit below cost", 97500, credit, 2, 1950],
+  ["large credit capped at cost", 500000, credit, 3, 14530],
+  ["debit free", 97500, { type: "card", card: { funding: "debit" } }, 3, 0],
+  ["prepaid free", 97500, { type: "card", card: { funding: "prepaid" } }, 3, 0],
+  ["unknown free", 97500, { type: "card", card: { funding: "unknown" } }, 3, 0],
+  ["bank free", 97500, { type: "us_bank_account" }, 3, 0],
+  ["off by default", 97500, credit, 0, 0],
+  ["over 3% is capped", 10000, credit, 9, 300],
 ];
 let ok = true;
-for (const [base, m, want] of cases) {
-  const got = feeCents(base, m);
-  if (got !== want) { ok = false; console.error(`FAIL ${m} $${base / 100}: got ${got}, want ${want}`); }
+for (const [name, base, m, pct, want] of cases) {
+  const got = surchargeCents(base, m, f(pct));
+  if (got !== want) { ok = false; console.error(`FAIL ${name}: got ${got}, want ${want}`); }
 }
-// The fee must cover Stripe's charge on the total, for a range of amounts
+// Never more than 3% or the card cost.
 for (let base = 100; base <= 500000; base += 777) {
-  const total = base + feeCents(base, "card");
-  const stripeFee = Math.round(total * 0.029) + 30;
-  if (total - stripeFee < base) { ok = false; console.error(`card short at ${base}`); }
-  const t2 = base + feeCents(base, "ach");
-  const achFee = Math.min(Math.round(t2 * 0.008), 500) + 150;
-  if (t2 - achFee < base && feeCents(base, "ach") < 650) { ok = false; console.error(`ach short at ${base}`); }
+  const fee = surchargeCents(base, credit, f(3));
+  if (fee > Math.round(base * 0.03) || fee > Math.round(base * 0.029 + 30)) { ok = false; console.error(`over cap at ${base}`); }
 }
 console.log(ok ? "FEE TESTS PASSED" : "FEE TESTS FAILED");
 process.exit(ok ? 0 : 1);

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { requireStaff } from "@/lib/auth";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { stripeConfigured } from "@/lib/stripe";
+import { increaseConfig } from "@/lib/increase";
 import { date } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
@@ -20,10 +21,12 @@ export default async function Integrations() {
     db.from("import_dumps").select("processed_at").eq("source", "buildium-delta").not("processed_at", "is", null).order("processed_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
   const set = (v: string | null | undefined): Status => (v ? "connected" : "not set up");
+  const [stripeOn, increaseOn] = await Promise.all([stripeConfigured(), increaseConfig().then((c) => !!c)]);
   const services: Svc[] = [
     { name: "Supabase", status: "connected", note: "Database, logins and file storage." },
     { name: "Vercel", status: "connected", note: "Hosting for this app." },
-    { name: "Stripe", status: stripeConfigured() ? "connected" : "not set up", note: "Tenant card and ACH payments." },
+    { name: "Stripe", status: stripeOn ? "connected" : "not set up", note: "Tenant card and ACH payments, and autopay.", href: "/settings#payments" },
+    { name: "Increase", status: increaseOn ? "connected" : "not set up", note: "Bank accounts; transfers to each unit's account numbers post to the lease.", href: "/settings#bank" },
     { name: "Quo webhook", status: set(st?.quo_webhook_key), note: "Texts and calls flow into Communications.", href: "/settings" },
     { name: "Retell webhook", status: set(st?.retell_webhook_key), note: "Voice agent calls and transcripts.", href: "/settings" },
     { name: "Make agent-update webhook", status: set(st?.agent_update_webhook), note: "Delivers your instructions to the agents.", href: "/settings" },

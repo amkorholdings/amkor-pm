@@ -14,7 +14,7 @@ export const NAV: Group[] = [
     { href: "/leases", label: "Leases" },
   ] },
   { heading: "Properties", items: [{ href: "/properties", label: "Properties" }, { href: "/units", label: "Units" }] },
-  { items: [{ href: "/owners", label: "Owners" }, { href: "/accounting", label: "Accounting" }] },
+  { items: [{ href: "/owners", label: "Owners" }, { href: "/accounting", label: "Accounting" }, { href: "/bank-accounts", label: "Bank accounts" }] },
   { heading: "Maintenance", items: [{ href: "/maintenance", label: "Requests" }, { href: "/maintenance/vendors", label: "Vendors" }] },
   { items: [
     { href: "/tasks", label: "Tasks" }, { href: "/communications", label: "Communications" }, { href: "/collections", label: "Collections" },

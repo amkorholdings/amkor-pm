@@ -6,6 +6,9 @@ import { createApiKey, inviteStaff, revokeApiKey, runDailyNow, saveSettings, set
 import { makeConfigured } from "@/lib/make";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { stripeConfigured } from "@/lib/stripe";
+import { getSecrets, masked, SECRETS, type SecretKey } from "@/lib/secrets";
+import { increaseConfig, increaseList, type IncreaseAccount } from "@/lib/increase";
+import { clearPaymentKey, connectIncrease, connectStripe, saveFeeSettings, savePaymentKeys } from "./payment-actions";
 
 export default async function Settings({ searchParams }: { searchParams: Promise<{ error?: string; message?: string; newkey?: string; keyname?: string }> }) {
   const { error, message, newkey, keyname } = await searchParams;
@@ -16,6 +19,14 @@ export default async function Settings({ searchParams }: { searchParams: Promise
   const { data: keys } = await sb.from("api_keys").select("id, name, scopes, created_at, last_used_at, revoked_at").order("created_at", { ascending: false });
   const { data: st } = await sb.from("settings").select("*").eq("id", 1).single();
   const base = process.env.NEXT_PUBLIC_APP_URL ?? "https://portal.amkorholdings.com";
+  const isManager = profile?.role === "manager";
+  const secrets = await getSecrets();
+  const [stripeOn, cfg] = await Promise.all([stripeConfigured(), increaseConfig()]);
+  const increaseOn = !!cfg;
+  let accounts: IncreaseAccount[] = [];
+  if (cfg && isManager) {
+    try { accounts = (await increaseList<IncreaseAccount>(cfg, "/accounts")).filter((a) => a.status === "open"); } catch { /* shown as not loaded */ }
+  }
 
   return (
     <div className="space-y-6">
@@ -84,7 +95,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
           <Field label="Default lease term (Zillow: contactForDetails, monthly, or e.g. 12 Months)"><input name="default_lease_term" className="input" defaultValue={st?.default_lease_term} /></Field>
           <Field label="Pets note (added to every listing)" className="sm:col-span-2"><input name="pets_note" className="input" defaultValue={st?.pets_note} /></Field>
           <Field label="Listing footer (added to every listing)" className="sm:col-span-3"><textarea name="listing_footer" rows={2} className="input" defaultValue={st?.listing_footer} /></Field>
-          <Field label="Cash / money order instructions (resident portal)" className="sm:col-span-3"><textarea name="cash_payment_note" rows={3} className="input" defaultValue={st?.cash_payment_note} /></Field>
+          <Field label="Cash payment instructions (resident portal, shown above each home's account numbers)" className="sm:col-span-3"><textarea name="cash_payment_note" rows={3} className="input" defaultValue={st?.cash_payment_note} /></Field>
           <div><button className="btn">Save settings</button></div>
         </form>
       </div>
@@ -102,13 +113,102 @@ export default async function Settings({ searchParams }: { searchParams: Promise
         </table>
       </div>
 
-      <div className="card space-y-2">
+      <div id="payments" className="card space-y-4">
         <div className="h2">Online payments (Stripe)</div>
         <p className="text-sm text-slate-600">
-          {stripeConfigured()
-            ? "Stripe is connected. Residents can pay by bank (ACH) or card from their portal; the payer covers the processing fee."
-            : "Not connected yet — add STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in Vercel (see README) to turn on portal payments."}
+          {stripeOn
+            ? "Connected. Residents pay by bank (ACH) or card in their portal and can turn on autopay. Payouts go to the Increase Operating account."
+            : "In Stripe, open Developers → API secrets. Paste both keys here, save, then press Connect Stripe."}
         </p>
+        {isManager ? (
+          <>
+            <form action={savePaymentKeys} className="grid gap-3 sm:grid-cols-2">
+              <Field label={`Secret key${secrets.stripe_secret_key ? ` (${masked(secrets.stripe_secret_key)})` : " (not set)"}`}>
+                <input name="stripe_secret_key" type="password" autoComplete="off" className="input" placeholder={secrets.stripe_secret_key ? "Leave blank to keep" : "sk_live_…"} />
+              </Field>
+              <Field label={`Publishable key${secrets.stripe_publishable_key ? ` (${secrets.stripe_publishable_key.slice(0, 12)}…)` : " (not set)"}`}>
+                <input name="stripe_publishable_key" autoComplete="off" className="input" placeholder={secrets.stripe_publishable_key ? "Leave blank to keep" : "pk_live_…"} />
+              </Field>
+              <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
+                <button className="btn">Save keys</button>
+                <button formAction={connectStripe} className="btn-ghost" disabled={!secrets.stripe_secret_key}>Connect Stripe</button>
+                <span className="text-xs text-slate-500">Webhook signing secret: {secrets.stripe_webhook_secret ? masked(secrets.stripe_webhook_secret) : "set when you press Connect Stripe"} · <code>{base}/api/stripe/webhook</code></span>
+              </div>
+            </form>
+            <form action={saveFeeSettings} className="grid gap-3 sm:grid-cols-3">
+              <Field label="Credit card surcharge paid by tenant (%)">
+                <input name="card_fee_percent" inputMode="decimal" className="input" defaultValue={String(st?.card_fee_percent ?? 0)} />
+              </Field>
+              <Field label="Your Stripe card price (%)"><input name="card_cost_percent" inputMode="decimal" className="input" defaultValue={String(st?.card_cost_percent ?? 2.9)} /></Field>
+              <Field label="Your Stripe card price ($ per payment)"><input name="card_cost_fixed" inputMode="decimal" className="input" defaultValue={String(st?.card_cost_fixed ?? 0.3)} /></Field>
+              <p className="sm:col-span-3 text-xs text-slate-500">
+                Leave the surcharge at 0 until 30 days after you notify Stripe, Visa and Mastercard that you&apos;ll surcharge credit cards; then set it to 3.
+                It&apos;s never more than your card price (Visa&apos;s rule), so on $975 rent it comes to about $28.58. Debit cards and bank payments are always free.
+              </p>
+              <input type="hidden" name="increase_environment" value={st?.increase_environment ?? "production"} />
+              <input type="hidden" name="increase_operating_account_id" value={st?.increase_operating_account_id ?? ""} />
+              <input type="hidden" name="increase_trust_account_id" value={st?.increase_trust_account_id ?? ""} />
+              <div className="sm:col-span-3"><button className="btn-ghost">Save fees</button></div>
+            </form>
+          </>
+        ) : <p className="text-xs text-slate-500">Only the manager can change payment secrets.</p>}
+      </div>
+
+      <div id="bank" className="card space-y-4">
+        <div className="h2">Bank (Increase)</div>
+        <p className="text-sm text-slate-600">
+          {increaseOn
+            ? "Connected. Money sent to a unit's account numbers posts to its lease; security deposits are kept in the Deposit Trust account."
+            : "In Increase, open Developers → API keys and create a key. Paste it here, save, then press Connect Increase."}
+          {" "}<Link className="link" href="/bank-accounts">Link account numbers to units →</Link>
+        </p>
+        {isManager && (
+          <>
+            <form action={savePaymentKeys} className="flex flex-wrap items-end gap-3">
+              <Field label={`API key${secrets.increase_api_key ? ` (${masked(secrets.increase_api_key)})` : " (not set)"}`}>
+                <input name="increase_api_key" type="password" autoComplete="off" className="input" placeholder={secrets.increase_api_key ? "Leave blank to keep" : "secret_key_…"} />
+              </Field>
+              <button className="btn">Save key</button>
+              <button formAction={connectIncrease} className="btn-ghost" disabled={!secrets.increase_api_key}>Connect Increase</button>
+            </form>
+            <form action={saveFeeSettings} className="grid gap-3 sm:grid-cols-3">
+              <input type="hidden" name="card_fee_percent" value={String(st?.card_fee_percent ?? 0)} />
+              <input type="hidden" name="card_cost_percent" value={String(st?.card_cost_percent ?? 2.9)} />
+              <input type="hidden" name="card_cost_fixed" value={String(st?.card_cost_fixed ?? 0.3)} />
+              <Field label="Environment">
+                <select name="increase_environment" className="input" defaultValue={st?.increase_environment ?? "production"}>
+                  <option value="production">Production (real money)</option><option value="sandbox">Sandbox (testing)</option>
+                </select>
+              </Field>
+              <Field label="Operating account (rent and Stripe payouts)">
+                <select name="increase_operating_account_id" className="input" defaultValue={st?.increase_operating_account_id ?? ""}>
+                  <option value="">{accounts.length ? "Choose…" : "Connect Increase first"}</option>
+                  {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </Field>
+              <Field label="Deposit Trust account (security deposits)">
+                <select name="increase_trust_account_id" className="input" defaultValue={st?.increase_trust_account_id ?? ""}>
+                  <option value="">{accounts.length ? "Choose…" : "Connect Increase first"}</option>
+                  {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </Field>
+              <div className="sm:col-span-3 flex flex-wrap items-center gap-3">
+                <button className="btn-ghost">Save accounts</button>
+                <span className="text-xs text-slate-500">Webhook signing secret: {secrets.increase_webhook_secret ? masked(secrets.increase_webhook_secret) : "set when you press Connect Increase"}</span>
+              </div>
+            </form>
+          </>
+        )}
+        {isManager && (
+          <details className="text-xs text-slate-500">
+            <summary>Remove a saved key</summary>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {(Object.keys(SECRETS) as SecretKey[]).map((k) => (
+                <form key={k} action={clearPaymentKey}><input type="hidden" name="key" value={k} /><button className="btn-danger" disabled={!secrets[k]}>{k.replaceAll("_", " ")}</button></form>
+              ))}
+            </div>
+          </details>
+        )}
       </div>
 
       <div className="card space-y-3">

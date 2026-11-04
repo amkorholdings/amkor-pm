@@ -1,21 +1,28 @@
 /**
- * Convenience fees — the payer covers every Stripe fee so Amkor nets the full amount.
- * Same formulas as the amkorholdings.com/pay page (2026-10-23). All values in cents.
+ * Tenant-paid credit card surcharge. All amounts in cents.
  *
- *   card: Stripe 2.9% + 30¢, grossed up on the total
- *   ach : Stripe 0.8% capped at $5 + $1.50 Financial Connections verification, grossed up; min $2.49, max $6.50
+ * Card network rules allow a surcharge on credit cards only (never debit or prepaid), at most 3%, and never more
+ * than the merchant's own cost of taking the card (Stripe: 2.9% + 30¢). So the fee is the lower of the percent set
+ * on the Settings page and that cost. Bank (ACH) payments and debit cards are free. The fee is shown before the
+ * tenant confirms and listed separately on the receipt.
  */
-export type PayMethod = "card" | "ach";
+export type CardCost = { percent: number; fixed: number };
+export type FeeSettings = { percent: number; cost: CardCost };
+export type Preview = { type: string; card?: { funding?: string | null } | null };
 
-export function feeCents(baseCents: number, method: PayMethod): number {
-  if (!Number.isInteger(baseCents) || baseCents <= 0) throw new Error("amount must be a positive whole number of cents");
-  if (method === "card") return Math.ceil((baseCents + 30) / 0.971) - baseCents;
-  return Math.max(249, Math.min(650, Math.ceil((baseCents + 150) / 0.992) - baseCents));
+export const MAX_FEE_PERCENT = 3;
+
+export function isSurchargeable(m: Preview): boolean {
+  return m.type === "card" && m.card?.funding === "credit";
 }
 
-export function quote(baseCents: number, method: PayMethod) {
-  const fee = feeCents(baseCents, method);
-  return { baseCents, feeCents: fee, totalCents: baseCents + fee };
+export function surchargeCents(baseCents: number, m: Preview, f: FeeSettings): number {
+  if (!Number.isInteger(baseCents) || baseCents <= 0) throw new Error("amount must be a positive whole number of cents");
+  const pct = Math.min(Math.max(f.percent, 0), MAX_FEE_PERCENT);
+  if (!isSurchargeable(m) || pct === 0) return 0;
+  const byPercent = Math.round((baseCents * pct) / 100);
+  const byCost = Math.round((baseCents * f.cost.percent) / 100 + f.cost.fixed * 100);
+  return Math.min(byPercent, byCost);
 }
 
 export const toCents = (dollars: number | string) => Math.round(Number(String(dollars).replace(/[$,]/g, "")) * 100);

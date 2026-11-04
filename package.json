@@ -11,6 +11,7 @@
     "test": "tsx scripts/test-fees.ts && tsx scripts/test-feeds.ts && supabase/tests/run.sh"
   },
   "dependencies": {
+    "@stripe/stripe-js": "^10.1.0",
     "@supabase/ssr": "^0.7.0",
     "@supabase/supabase-js": "^2.57.4",
     "csv-parse": "^6.1.0",

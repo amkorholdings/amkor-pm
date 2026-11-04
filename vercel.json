@@ -1,12 +1,8 @@
 {
   "crons": [
-    {
-      "path": "/api/cron/daily",
-      "schedule": "0 10 * * *"
-    },
-    {
-      "path": "/api/cron/sync-make",
-      "schedule": "50 9 * * *"
-    }
+    { "path": "/api/cron/daily", "schedule": "0 10 * * *" },
+    { "path": "/api/cron/sync-make", "schedule": "50 9 * * *" },
+    { "path": "/api/cron/payments?part=billing", "schedule": "30 10 * * *" },
+    { "path": "/api/cron/payments?part=bank", "schedule": "30 11 * * *" }
   ]
 }
