@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "tsc --noEmit",
     "import:buildium": "tsx scripts/import-buildium.ts",
-    "test": "tsx scripts/test-fees.ts && tsx scripts/test-feeds.ts && supabase/tests/run.sh"
+    "test": "tsx scripts/test-fees.ts && tsx scripts/test-feeds.ts && tsx scripts/test-search.ts && supabase/tests/run.sh"
   },
   "dependencies": {
     "@stripe/stripe-js": "^10.1.0",

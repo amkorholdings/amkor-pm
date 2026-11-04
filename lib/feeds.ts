@@ -49,6 +49,23 @@ const feedId = (uuid: string) => uuid.replace(/-/g, "");            // Zillow: n
 const noUnderscore = (s: string) => s.replace(/_/g, " ");            // Zillow strips underscores from text
 const num = (n: number | null | undefined) => (n == null ? "" : String(n));
 
+/**
+ * A clean street line for the listing sites: unit numbers and notes typed into the address ("8364 Cedar St - Unit #1",
+ * "231 37th St SW - 231", "522, 17th Street Southwest", "... - VACANT LOT") are taken out, since the unit goes in its
+ * own field and the sites reject or duplicate it otherwise.
+ */
+export function cleanStreet(street: string, unit?: string | null): string {
+  let s = (street ?? "").trim();
+  s = s.replace(/\s+-\s+.*$/, "");                       // "8364 Cedar St - Unit #1" → "8364 Cedar St"
+  s = s.replace(/\s*(#|\b(unit|apt|lot|suite|ste)\b\.?)\s*[\w-]+\s*$/i, ""); // trailing "#1", "Unit 1", "Lot 6"
+  s = s.replace(/^(\d+),\s+/, "$1 ");                       // "522, 17th Street" → "522 17th Street"
+  if (unit && /^\d+$/.test(unit) && !/^\d/.test(s)) s = `${unit} ${s}`; // street missing its house number
+  return s.replace(/\s{2,}/g, " ").trim();
+}
+
+/** What the rental listing sites take: homes for rent. Vacant lots stay on our own listings page and JSON feed. */
+export const forListingSites = (listings: Listing[]) => listings.filter((l) => l.kind !== "lot");
+
 function fullBaths(b?: number | null) { return b == null ? { full: "", half: "" } : { full: String(Math.floor(b)), half: b % 1 ? "1" : "" }; }
 
 /** Zillow Rental Network bulk feed (hotPadsItems 2.1). */
@@ -65,14 +82,14 @@ export function zillowFeed(listings: Listing[], co: Company): string {
     ...(co.logo_url ? [`    <CompanyLogo source="${esc(co.logo_url)}" />`] : []),
     "  </Company>",
   ];
-  for (const l of listings) {
+  for (const l of forListingSites(listings)) {
     const baths = fullBaths(l.baths);
     const propertyType = l.property_type === "multifamily" ? "DIVIDED" : l.property_type === "condo" ? "CONDO" : "HOUSE";
     lines.push(
       `  <listing id="${esc(feedId(l.id))}" type="RENTAL" companyId="${esc(companyId)}" propertyType="${propertyType}">`,
       `    <name>${esc(noUnderscore(l.kind === "lot" ? `${l.property_name} Lot ${l.unit_number} (bring your own mobile home)` : `${l.property_name} Unit ${l.unit_number}`))}</name>`,
       `    <unit>${esc(noUnderscore(l.unit_number))}</unit>`,
-      `    <street hide="false">${esc(noUnderscore(l.street))}</street>`,
+      `    <street hide="false">${esc(noUnderscore(cleanStreet(l.street, l.unit_number)))}</street>`,
       `    <city>${esc(l.city)}</city>`,
       `    <state>${esc(l.state)}</state>`,
       `    <zip>${esc(l.zip)}</zip>`,
@@ -135,7 +152,7 @@ export function zillowFeed(listings: Listing[], co: Company): string {
 /** MITS 4.1-style feed: one <Property> per community, one <Floorplan> + <ILS_Unit> per listed home. */
 export function mitsFeed(listings: Listing[], co: Company): string {
   const byProperty = new Map<string, Listing[]>();
-  for (const l of listings) byProperty.set(l.property_id, [...(byProperty.get(l.property_id) ?? []), l]);
+  for (const l of forListingSites(listings)) byProperty.set(l.property_id, [...(byProperty.get(l.property_id) ?? []), l]);
   const phone = digits(co.contact_phone);
   const date = (d?: string | null) => {
     if (!d) return "";
@@ -153,7 +170,7 @@ export function mitsFeed(listings: Listing[], co: Company): string {
       `      <MarketingName>${esc(p.property_name)}</MarketingName>`,
       `      <WebSite>${esc(co.website)}</WebSite>`,
       '      <Address AddressType="property">',
-      `        <Address1>${esc(p.street)}</Address1>`,
+      `        <Address1>${esc(cleanStreet(p.street))}</Address1>`,
       `        <City>${esc(p.city)}</City>`,
       `        <State>${esc(p.state)}</State>`,
       `        <PostalCode>${esc(p.zip)}</PostalCode>`,
@@ -170,7 +187,7 @@ export function mitsFeed(listings: Listing[], co: Company): string {
       `      <OfficeHour><OpenTime>By appointment</OpenTime></OfficeHour>`,
       "    </Information>",
       "    <Policy>",
-      `      <Pet Allowed="${p.pets_allowed}" MaxCount="2"><PetType>Dog</PetType><Comment>${esc(p.pets_allowed ? "All pets welcome. Pet fee and pet rent apply." : "No pets")}</Comment></Pet>`,
+      `      <Pet Allowed="${p.pets_allowed}" MaxCount="2"><PetType>Dog</PetType><Comment>${esc(!p.pets_allowed ? "No pets" : p.state === "OR" ? "Pets welcome. No pet fee or pet rent." : "All pets welcome. Pet fee and pet rent apply.")}</Comment></Pet>`,
       `      <Pet Allowed="${p.pets_allowed}" MaxCount="2"><PetType>Cat</PetType></Pet>`,
       "    </Policy>",
     );
@@ -207,7 +224,7 @@ export function mitsFeed(listings: Listing[], co: Company): string {
         "          <UnitLeasedStatus>available</UnitLeasedStatus>",
         `          <FloorplanName>${esc(name)}</FloorplanName>`,
         '          <Address AddressType="unit">',
-        `            <Address1>${esc(l.street)}</Address1>`,
+        `            <Address1>${esc(cleanStreet(l.street, l.unit_number))}</Address1>`,
         `            <City>${esc(l.city)}</City>`,
         `            <State>${esc(l.state)}</State>`,
         `            <PostalCode>${esc(l.zip)}</PostalCode>`,

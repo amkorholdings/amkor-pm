@@ -13,7 +13,7 @@ export const NAV: Group[] = [
     { href: "/leasing/prospects", label: "Prospects" }, { href: "/leasing/applicants", label: "Applicants" },
     { href: "/leases", label: "Leases" },
   ] },
-  { heading: "Properties", items: [{ href: "/properties", label: "Properties" }, { href: "/units", label: "Units" }] },
+  { heading: "Properties", items: [{ href: "/properties", label: "Properties" }, { href: "/units", label: "Units" }, { href: "/marketing", label: "Marketing" }] },
   { items: [{ href: "/owners", label: "Owners" }, { href: "/accounting", label: "Accounting" }, { href: "/bank-accounts", label: "Bank accounts" }] },
   { heading: "Maintenance", items: [{ href: "/maintenance", label: "Requests" }, { href: "/maintenance/vendors", label: "Vendors" }] },
   { items: [

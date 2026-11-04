@@ -22,6 +22,18 @@ export function companyFromSettings(s: SettingsRow): Company {
   };
 }
 
+const dollars = (m: RegExpMatchArray | null) => (m ? Number(m[1].replace(/,/g, "")) : null);
+/**
+ * The sale price and lot rent, from the unit's fields, or else from its marketing copy ("or buy it for $35,000 +
+ * $500/mo lot rent", "$30,000 + $500/mo lot rent"), so homes priced only in the description still show as for sale.
+ */
+export function salePriceFrom(field: number | null, description: string): { sale: number | null; lot: number | null } {
+  const d = description ?? "";
+  const sale = field ?? dollars(d.match(/\bbuy (?:it |this home )?for \$([\d,]{4,})/i)) ?? dollars(d.match(/\$([\d,]{4,})\s*\+\s*\$[\d,]+\s*\/\s*mo\.? lot rent/i));
+  const lot = dollars(d.match(/\+\s*\$([\d,]+)\s*\/\s*mo\.? lot rent/i));
+  return { sale: sale && sale >= 1000 ? sale : null, lot };
+}
+
 /** Every unit marked "listed" that isn't occupied, with photos, as feed-ready listings. */
 export async function getListings(unitId?: string): Promise<{ listings: Listing[]; settings: SettingsRow }> {
   const db = supabaseAdmin();
@@ -48,7 +60,10 @@ export async function getListings(unitId?: string): Promise<{ listings: Listing[
       latitude: u.latitude, longitude: u.longitude,
       beds: u.beds, baths: u.baths, sqft: u.sqft, year_built: u.year_built,
       rent: Number(u.market_rent), deposit: u.deposit == null ? null : Number(u.deposit),
-      for_sale_price: u.for_sale_price == null ? null : Number(u.for_sale_price), lot_rent: u.lot_rent == null ? null : Number(u.lot_rent),
+      ...(() => {
+        const f = salePriceFrom(u.for_sale_price == null ? null : Number(u.for_sale_price), u.description ?? "");
+        return { for_sale_price: u.kind === "lot" ? null : f.sale, lot_rent: u.lot_rent == null ? f.lot : Number(u.lot_rent) };
+      })(),
       available_date: u.available_date && u.available_date > new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }) ? u.available_date : null, lease_term: u.lease_term || settings.default_lease_term, pets_allowed: u.pets_allowed,
       amenities: [...(u.amenities ?? []), ...(p.amenities ?? [])], accessibility: u.accessibility,
       description: parts.join("\n\n"),

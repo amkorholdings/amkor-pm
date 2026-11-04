@@ -50,6 +50,15 @@ if (prop.PropertyID.Phone.PhoneNumber !== 7042282540) fail("mits phone");
 const j = jsonFeed(sample, co);
 if (j.count !== 2 || j.listings[0].move_in_total !== 2925 || j.listings[1].move_in_total !== null) fail("json feed");
 
+import { cleanStreet, forListingSites } from "../lib/feeds";
+const streets: [string, string, string][] = [
+  ["8364 Cedar St - Unit #1", "1", "8364 Cedar St"], ["231 37th St SW - 231", "231", "231 37th St SW"],
+  ["522, 17th Street Southwest", "522", "522 17th Street Southwest"], ["8364 Cedar St - Lot #6 - VACANT LOT", "6", "8364 Cedar St"],
+  ["4648 NE 105th Ave", "4648", "4648 NE 105th Ave"], ["Christ Cornerstone Way - 102", "102", "102 Christ Cornerstone Way"],
+  ["100 Main St #4", "4", "100 Main St"],
+];
+for (const [inp, unit, want] of streets) if (cleanStreet(inp, unit) !== want) fail(`cleanStreet(${inp}) = ${cleanStreet(inp, unit)}, want ${want}`);
+if (forListingSites([{ kind: "lot" }, { kind: "home" }] as never).length !== 1) fail("lots should be left out of the listing sites");
 console.log(ok ? "FEED TESTS PASSED" : "FEED TESTS FAILED");
 if (process.argv.includes("--print")) { console.log(z); console.log(m); }
 process.exit(ok ? 0 : 1);

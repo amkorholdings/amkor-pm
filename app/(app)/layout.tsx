@@ -17,7 +17,13 @@ export default async function AppLayout({ children }: { children: React.ReactNod
           <button className="mt-1 text-emerald-700 hover:underline">Sign out</button>
         </form>
       </aside>
-      <main className="flex-1 p-4 md:p-8">{children}</main>
+      <main className="flex-1 p-4 md:p-8">
+        <form action="/search" className="mb-6 flex max-w-xl gap-2">
+          <input name="q" placeholder="Search units, tenants, amounts…" aria-label="Search" className="input" />
+          <button className="btn-ghost">Search</button>
+        </form>
+        {children}
+      </main>
     </div>
   );
 }
