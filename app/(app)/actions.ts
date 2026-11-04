@@ -663,6 +663,18 @@ export async function saveVendor(f: FormData) {
   redirect(`/maintenance/vendors?message=${encodeURIComponent(id ? "Vendor saved." : "Vendor added.")}`);
 }
 
+export async function reviewVendor(f: FormData) {
+  const { sb, actor } = await ctx();
+  const id = s(f, "id"); const decision = s(f, "decision");
+  if (!id || !["approved", "declined"].includes(decision ?? "")) fail("/maintenance/vendors", "Missing vendor or decision.");
+  const row = { review_status: decision, active: decision === "approved" };
+  const { error } = await sb.from("vendors").update(row).eq("id", id);
+  if (error) fail("/maintenance/vendors", error.message);
+  await audit(actor, `vendor.${decision}`, "vendors", id, row);
+  revalidatePath("/maintenance/vendors");
+  redirect(`/maintenance/vendors?message=${encodeURIComponent(decision === "approved" ? "Vendor approved." : "Application declined.")}`);
+}
+
 // ---------------------------------------------------------------- tasks
 export async function createTask(f: FormData) {
   const { sb, actor } = await ctx();

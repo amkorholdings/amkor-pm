@@ -16,7 +16,7 @@ export async function middleware(request: NextRequest) {
   });
   const { data: { user } } = await sb.auth.getUser();
   const path = request.nextUrl.pathname;
-  const isPublic = path.startsWith("/login") || path.startsWith("/auth") || path.startsWith("/api/") || path.startsWith("/feeds/") || path.startsWith("/listings");
+  const isPublic = path.startsWith("/login") || path.startsWith("/auth") || path.startsWith("/api/") || path.startsWith("/feeds/") || path.startsWith("/listings") || path.startsWith("/vendor-signup");
   if (!user && !isPublic) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";

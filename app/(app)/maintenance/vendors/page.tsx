@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { requireStaff } from "@/lib/auth";
 import { Field, Flash } from "@/components/ui";
-import { saveVendor } from "../../actions";
+import { saveVendor, reviewVendor } from "../../actions";
 
-type Vendor = { id: string; name: string; trade: string | null; phone: string | null; email: string | null; address: string | null; notes: string | null; is_1099: boolean | null; w9_on_file: boolean | null; active: boolean | null };
+type Vendor = { id: string; name: string; trade: string | null; phone: string | null; email: string | null; address: string | null; notes: string | null; is_1099: boolean | null; w9_on_file: boolean | null; active: boolean | null; services?: string | null; service_area?: string | null; website?: string | null; photo_urls?: string[] | null; insured?: boolean | null; license_info?: string | null; rate_notes?: string | null; source?: string | null; review_status?: string | null; created_at?: string | null };
 
 function VendorForm({ v }: { v?: Vendor }) {
   return (
@@ -27,11 +27,46 @@ export default async function Vendors({ searchParams }: { searchParams: Promise<
   const sp = await searchParams;
   const { sb } = await requireStaff();
   const { data } = await sb.from("vendors").select("*").order("name");
-  const vendors = (data ?? []) as Vendor[];
+  const all = (data ?? []) as Vendor[];
+  const applicants = all.filter((v) => v.review_status === "new");
+  const vendors = all.filter((v) => v.review_status !== "new" && v.review_status !== "declined");
   return (
     <div className="space-y-6">
       <div><Link href="/maintenance" className="link text-sm">← Maintenance</Link><h1 className="h1">Vendors</h1></div>
       <Flash error={sp.error} message={sp.message} />
+      <div className="card space-y-2 text-sm">
+        <div className="font-medium">Vendor sign-up form</div>
+        <p className="text-slate-600">Send this link to anyone who wants to do work for us. Their answers and photos land below as new applicants.</p>
+        <input readOnly className="input" value="https://amkor-pm.vercel.app/vendor-signup" />
+      </div>
+      {applicants.length > 0 && (
+        <div className="card space-y-4">
+          <div className="h2">New applicants ({applicants.length})</div>
+          {applicants.map((v) => (
+            <div key={v.id} className="space-y-2 border-b border-slate-100 pb-4 last:border-0">
+              <div className="font-semibold">{v.name} <span className="font-normal text-slate-500">{v.trade}</span></div>
+              <div className="text-sm text-slate-600">{[v.phone, v.email, v.service_area].filter(Boolean).join(" · ")}</div>
+              {v.services && <p className="whitespace-pre-wrap text-sm">{v.services}</p>}
+              <div className="text-xs text-slate-600">
+                {v.website && <a className="link" href={v.website} target="_blank" rel="noopener noreferrer">{v.website}</a>}
+                {v.insured !== null && v.insured !== undefined && <span> · Insured: {v.insured ? "yes" : "no"}</span>}
+                {v.license_info && <span> · License: {v.license_info}</span>}
+                {v.rate_notes && <span> · Rates: {v.rate_notes}</span>}
+              </div>
+              {v.notes && <p className="text-xs text-slate-500">{v.notes}</p>}
+              {(v.photo_urls ?? []).length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {(v.photo_urls ?? []).map((u) => <a key={u} href={u} target="_blank" rel="noopener noreferrer"><img src={u} alt="Work sample" className="h-24 w-24 rounded-lg object-cover" /></a>)}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <form action={reviewVendor}><input type="hidden" name="id" value={v.id} /><input type="hidden" name="decision" value="approved" /><button className="btn">Approve as vendor</button></form>
+                <form action={reviewVendor}><input type="hidden" name="id" value={v.id} /><input type="hidden" name="decision" value="declined" /><button className="btn-ghost">Decline</button></form>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="card overflow-x-auto">
         <table className="table">
           <thead><tr><th>Name</th><th>Trade</th><th>Phone</th><th>Email</th><th>1099</th><th>W-9</th><th>Active</th></tr></thead>
