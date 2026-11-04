@@ -11,7 +11,7 @@ export async function POST(req: Request) {
   const cents = toCents(String(body.amount ?? ""));
   if (!Number.isInteger(cents) || cents < 100 || cents > 2_000_000) return NextResponse.json({ error: "Enter an amount between $1 and $20,000." }, { status: 400 });
   try {
-    return NextResponse.json(await quote(String(body.token ?? ""), cents));
+    return NextResponse.json(await quote(String(body.token ?? ""), cents, t.leaseId));
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 400 });
   }

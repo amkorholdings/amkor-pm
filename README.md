@@ -67,13 +67,13 @@ Tick **Can write** only for agents that should post charges or payments.
 
 ### 7. Payments: Stripe and Increase (launch checklist)
 Keys are typed into **Settings → Online payments** and **Settings → Bank (Increase)**. They are stored encrypted; nothing goes in Vercel except `CRON_SECRET` (and optionally `SETTINGS_ENCRYPTION_KEY`).
-1. **Database:** run `supabase/migrations/0014_payments_increase.sql`, then `0015_payments_hardening.sql`, in the Supabase SQL editor.
+1. **Database:** run `supabase/migrations/0014_payments_increase.sql`, `0015_payments_hardening.sql` and `0016_tenant_fees.sql`, in that order, in the Supabase SQL editor.
 2. **Vercel:** set `CRON_SECRET` (any long random text) if it isn't set, then redeploy. The crons in `vercel.json` need it.
 3. **Increase:** create one more account number on the Operating account named `STRIPE PAYOUTS`. In Increase, create an API key, paste it in **Settings → Bank (Increase)**, then click **Connect Increase** (it picks the Operating and Deposit Trust accounts and sets up the webhook).
 4. **Bank accounts page:** check the suggested unit for each `RENT ·` / `DEP ·` number and click **Save links**. From then on, money sent to a unit's number posts to its lease by itself. Then click **Block debits on all RENT and DEP numbers**, so nobody can use a unit's numbers to pull money out (leave debits allowed on `STRIPE PAYOUTS`). Linking and blocking are manager-only.
 5. **Stripe:** under *Settings → Payouts*, set the payout bank to the `STRIPE PAYOUTS` number. Under *Payment methods*, turn on Cards and ACH Direct Debit. Copy the secret key, publishable key into **Settings → Online payments**, then click **Connect Stripe** (it creates the webhook and saves its secret).
 6. **Test:** with Stripe test keys first, pay with `4242 4242 4242 4242` and a test bank, set up autopay on a test lease, and check the ledger. Then switch to the live keys and click **Connect Stripe** again.
-7. **Card fee:** leave it at 0% until 30 days after you notify Visa/Mastercard (and Stripe) that you will surcharge; then set it (3% max, credit cards only, never more than the card cost). Debit, prepaid and bank payments are never charged a fee.
+7. **Fees (Settings → Online payments):** bank payments pass Stripe's 0.8% (max $5) to the tenant by default. A flat debit fee can be set (ask Stripe first; card rules forbid percentage debit surcharges). Leave the credit card surcharge at 0% until 30 days after you notify Visa/Mastercard and Stripe, then set it (max 3% and never above card cost). Oregon homes get no bank/debit fees (ORS 90.302).
 8. **Cut over:** turn off Buildium ePay and update the amkorholdings.com pay page to link to the portal.
 
 ---
@@ -92,7 +92,7 @@ An overpayment shows as a credit (negative) balance and applies to the next char
 
 ## Resident portal
 - **Getting tenants in:** add the tenant's email on their page, then click **Send portal invite**. Anyone who signs up with an email that matches a tenant on file is linked automatically; you can also link an existing login from the tenant page.
-- **Paying:** the tenant pays the balance due (or another amount) by card or bank account inside the portal; the fee, if any, is shown before they confirm. Card payments post at once; bank (ACH) payments show as processing and post when they clear (about 4 business days). Bank payments are free.
+- **Paying:** the tenant pays the balance due (or another amount) by card or bank account inside the portal; the processing fee for that payment type is shown before they confirm. Card payments post at once; bank (ACH) payments show as processing and post when they clear (about 4 business days).
 - **Autopay:** the tenant saves a card or bank account and picks a day; the balance due is charged that day each month. Failures go on the dashboard.
 - **Cash (Western Union) and bank transfers:** the payment page shows the unit's Increase rent and deposit account numbers. Money sent there posts to the lease automatically, with no memo needed.
 - **Security deposits:** deposit charges are paid first; the deposit part of any payment is moved to the Deposit Trust account automatically.

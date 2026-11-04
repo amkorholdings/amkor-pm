@@ -53,14 +53,32 @@ export async function savePaymentKeys(f: FormData) {
 
 export async function saveFeeSettings(f: FormData) {
   const { sb, actor } = await manager();
-  const num = (k: string, max: number) => {
+  const num = (k: string, max: number, label: string) => {
     const v = s(f, k);
     const n = Number(v);
-    if (!v || !Number.isFinite(n) || n < 0 || n > max) back(`Check the ${k.replace(/_/g, " ")}.`, true);
+    if (!v || !Number.isFinite(n) || n < 0 || n > max) back(`Check the ${label} (0 to ${max}).`, true);
     return n;
   };
+  const cap = s(f, "ach_fee_cap");
   const row = {
-    card_fee_percent: num("card_fee_percent", MAX_FEE_PERCENT), card_cost_percent: num("card_cost_percent", 10), card_cost_fixed: num("card_cost_fixed", 10),
+    card_fee_percent: num("card_fee_percent", MAX_FEE_PERCENT, "credit card surcharge"),
+    card_cost_percent: num("card_cost_percent", 10, "card price %"), card_cost_fixed: num("card_cost_fixed", 10, "card price $"),
+    ach_fee_percent: num("ach_fee_percent", 10, "bank fee %"), ach_fee_fixed: num("ach_fee_fixed", 50, "bank fee $"),
+    ach_fee_cap: cap === "" ? null : num("ach_fee_cap", 100, "bank fee cap"),
+    debit_fee_fixed: num("debit_fee_fixed", 50, "debit card fee"),
+    no_extra_fee_states: s(f, "no_extra_fee_states").toUpperCase().split(/[\s,]+/).filter((x) => /^[A-Z]{2}$/.test(x)),
+    updated_at: new Date().toISOString(),
+  };
+  const { error } = await sb.from("settings").update(row).eq("id", 1);
+  if (error) back(error.message, true);
+  await audit(actor, "settings.fees.save", "settings", null, row);
+  revalidatePath("/settings");
+  back("Fees saved.");
+}
+
+export async function saveBankAccounts(f: FormData) {
+  const { sb, actor } = await manager();
+  const row = {
     increase_environment: s(f, "increase_environment") === "sandbox" ? "sandbox" : "production",
     increase_operating_account_id: s(f, "increase_operating_account_id") || null,
     increase_trust_account_id: s(f, "increase_trust_account_id") || null,
@@ -69,9 +87,9 @@ export async function saveFeeSettings(f: FormData) {
   if (row.increase_operating_account_id && row.increase_operating_account_id === row.increase_trust_account_id) back("Operating and Deposit Trust must be different accounts.", true);
   const { error } = await sb.from("settings").update(row).eq("id", 1);
   if (error) back(error.message, true);
-  await audit(actor, "settings.payments.save", "settings", null, row);
+  await audit(actor, "settings.bank.save", "settings", null, row);
   revalidatePath("/settings");
-  back("Payment settings saved.");
+  back("Bank accounts saved.");
 }
 
 export async function clearPaymentKey(f: FormData) {

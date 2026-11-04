@@ -8,7 +8,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { stripeConfigured } from "@/lib/stripe";
 import { getSecrets, masked, SECRETS, type SecretKey } from "@/lib/secrets";
 import { increaseConfig, increaseList, type IncreaseAccount } from "@/lib/increase";
-import { clearPaymentKey, connectIncrease, connectStripe, saveFeeSettings, savePaymentKeys } from "./payment-actions";
+import { clearPaymentKey, connectIncrease, connectStripe, saveBankAccounts, saveFeeSettings, savePaymentKeys } from "./payment-actions";
 
 export default async function Settings({ searchParams }: { searchParams: Promise<{ error?: string; message?: string; newkey?: string; keyname?: string }> }) {
   const { error, message, newkey, keyname } = await searchParams;
@@ -135,20 +135,34 @@ export default async function Settings({ searchParams }: { searchParams: Promise
                 <span className="text-xs text-slate-500">Webhook signing secret: {secrets.stripe_webhook_secret ? masked(secrets.stripe_webhook_secret) : "set when you press Connect Stripe"} · <code>{base}/api/stripe/webhook</code></span>
               </div>
             </form>
-            <form action={saveFeeSettings} className="grid gap-3 sm:grid-cols-3">
-              <Field label="Credit card surcharge paid by tenant (%)">
-                <input name="card_fee_percent" inputMode="decimal" className="input" defaultValue={String(st?.card_fee_percent ?? 0)} />
-              </Field>
-              <Field label="Your Stripe card price (%)"><input name="card_cost_percent" inputMode="decimal" className="input" defaultValue={String(st?.card_cost_percent ?? 2.9)} /></Field>
-              <Field label="Your Stripe card price ($ per payment)"><input name="card_cost_fixed" inputMode="decimal" className="input" defaultValue={String(st?.card_cost_fixed ?? 0.3)} /></Field>
-              <p className="sm:col-span-3 text-xs text-slate-500">
-                Leave the surcharge at 0 until 30 days after you notify Stripe, Visa and Mastercard that you&apos;ll surcharge credit cards; then set it to 3.
-                It&apos;s never more than your card price (Visa&apos;s rule), so on $975 rent it comes to about $28.58. Debit cards and bank payments are always free.
-              </p>
-              <input type="hidden" name="increase_environment" value={st?.increase_environment ?? "production"} />
-              <input type="hidden" name="increase_operating_account_id" value={st?.increase_operating_account_id ?? ""} />
-              <input type="hidden" name="increase_trust_account_id" value={st?.increase_trust_account_id ?? ""} />
-              <div className="sm:col-span-3"><button className="btn-ghost">Save fees</button></div>
+            <form action={saveFeeSettings} className="space-y-4">
+              <div className="text-sm font-semibold">Processing fees paid by the tenant</div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="Bank (ACH) fee (%)"><input name="ach_fee_percent" inputMode="decimal" className="input" defaultValue={String(st?.ach_fee_percent ?? 0.8)} /></Field>
+                <Field label="Bank fee at most ($, blank = no cap)"><input name="ach_fee_cap" inputMode="decimal" className="input" defaultValue={st?.ach_fee_cap == null ? "" : String(st.ach_fee_cap)} /></Field>
+                <Field label="Bank fee, flat ($ added)"><input name="ach_fee_fixed" inputMode="decimal" className="input" defaultValue={String(st?.ach_fee_fixed ?? 0)} /></Field>
+                <p className="sm:col-span-3 text-xs text-slate-500">
+                  Stripe charges you 0.8% for a bank payment, at most $5. The default passes exactly that to the tenant (worked out on the total, so you net the full rent).
+                  If Stripe also charges you to verify bank accounts, add it as the flat amount.
+                </p>
+                <Field label="Debit card fee, flat ($)"><input name="debit_fee_fixed" inputMode="decimal" className="input" defaultValue={String(st?.debit_fee_fixed ?? 0)} /></Field>
+                <p className="sm:col-span-2 text-xs text-slate-500">
+                  Visa and Mastercard don&apos;t allow a percentage surcharge on debit or prepaid cards, so this is a flat amount only.
+                  Ask Stripe whether a flat debit fee is allowed for your account before you set it above $0; until then debit cards cost you Stripe&apos;s card price.
+                </p>
+                <Field label="Credit card surcharge (%)"><input name="card_fee_percent" inputMode="decimal" className="input" defaultValue={String(st?.card_fee_percent ?? 0)} /></Field>
+                <Field label="Your Stripe card price (%)"><input name="card_cost_percent" inputMode="decimal" className="input" defaultValue={String(st?.card_cost_percent ?? 2.9)} /></Field>
+                <Field label="Your Stripe card price ($ per payment)"><input name="card_cost_fixed" inputMode="decimal" className="input" defaultValue={String(st?.card_cost_fixed ?? 0.3)} /></Field>
+                <p className="sm:col-span-3 text-xs text-slate-500">
+                  Leave the surcharge at 0 until 30 days after you notify Stripe, Visa and Mastercard that you&apos;ll surcharge credit cards; then set it to 3.
+                  The card rules never let it go above 3% or your card price, so it can recover your cost but can&apos;t be raised further to discourage cards.
+                </p>
+                <Field label="No bank or debit fees in these states"><input name="no_extra_fee_states" className="input" defaultValue={(st?.no_extra_fee_states ?? ["OR"]).join(", ")} /></Field>
+                <p className="sm:col-span-2 text-xs text-slate-500">
+                  Oregon law (ORS 90.302) only lets a landlord pass on credit card fees, so Oregon homes get free bank and debit payments. The credit card surcharge still applies there.
+                </p>
+              </div>
+              <button className="btn-ghost">Save fees</button>
             </form>
           </>
         ) : <p className="text-xs text-slate-500">Only the manager can change payment secrets.</p>}
@@ -171,10 +185,7 @@ export default async function Settings({ searchParams }: { searchParams: Promise
               <button className="btn">Save key</button>
               <button formAction={connectIncrease} className="btn-ghost" disabled={!secrets.increase_api_key}>Connect Increase</button>
             </form>
-            <form action={saveFeeSettings} className="grid gap-3 sm:grid-cols-3">
-              <input type="hidden" name="card_fee_percent" value={String(st?.card_fee_percent ?? 0)} />
-              <input type="hidden" name="card_cost_percent" value={String(st?.card_cost_percent ?? 2.9)} />
-              <input type="hidden" name="card_cost_fixed" value={String(st?.card_cost_fixed ?? 0.3)} />
+            <form action={saveBankAccounts} className="grid gap-3 sm:grid-cols-3">
               <Field label="Environment">
                 <select name="increase_environment" className="input" defaultValue={st?.increase_environment ?? "production"}>
                   <option value="production">Production (real money)</option><option value="sandbox">Sandbox (testing)</option>

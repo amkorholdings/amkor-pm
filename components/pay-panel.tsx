@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { loadStripe, type Stripe, type StripeElements } from "@stripe/stripe-js";
 
-type Quote = { label: string; method: "card" | "ach"; baseCents: number; feeCents: number; totalCents: number; feePercent: number; error?: string };
+type Quote = { label: string; method: "card" | "ach"; baseCents: number; feeCents: number; totalCents: number; feeLabel: string; error?: string };
 type Result = { status: string; message?: string; client_secret?: string; setup_intent_id?: string; label?: string; checkout_id?: string };
 
 const usd = (cents: number) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
@@ -33,7 +33,7 @@ function usePaymentElement(stripe: Stripe | null, options: Record<string, unknow
 }
 
 export function PayPanel(p: {
-  leaseId: string; publishableKey: string | null; amountDueCents: number; rentCents: number; feePercent: number; rentDueDay: number;
+  leaseId: string; publishableKey: string | null; amountDueCents: number; rentCents: number; feeNote: string; rentDueDay: number;
   autopay: { label: string; day: number; lastError: string | null } | null;
 }) {
   const router = useRouter();
@@ -50,7 +50,7 @@ export function PayPanel(p: {
   );
 }
 
-function PayNow({ stripe, leaseId, amountDueCents, feePercent, onDone }: { stripe: Stripe | null; leaseId: string; amountDueCents: number; feePercent: number; onDone: () => void }) {
+function PayNow({ stripe, leaseId, amountDueCents, feeNote, onDone }: { stripe: Stripe | null; leaseId: string; amountDueCents: number; feeNote: string; onDone: () => void }) {
   const [amount, setAmount] = useState(amountDueCents >= 100 ? (amountDueCents / 100).toFixed(2) : "");
   const [step, setStep] = useState<"enter" | "review" | "done">("enter");
   const [q, setQ] = useState<Quote | null>(null);
@@ -102,9 +102,7 @@ function PayNow({ stripe, leaseId, amountDueCents, feePercent, onDone }: { strip
     <div className="card space-y-4">
       <div className="h2">Pay now</div>
       <p className="text-sm text-slate-600">
-        {feePercent > 0
-          ? `Bank account (ACH) and debit cards are free. Credit cards add a surcharge of up to ${feePercent}%, shown before you pay.`
-          : "Pay by bank account (ACH) or card. No fees."}
+        {feeNote}
       </p>
       <div className={step === "enter" ? "space-y-4" : "hidden"}>
         <div>
@@ -122,10 +120,10 @@ function PayNow({ stripe, leaseId, amountDueCents, feePercent, onDone }: { strip
           <div className="text-sm">Paying with {q.label}</div>
           <dl className="grid grid-cols-[1fr_auto] gap-y-1 text-sm">
             <dt>Payment</dt><dd className="text-right">{usd(q.baseCents)}</dd>
-            {q.feeCents > 0 && <><dt>Credit card surcharge ({q.feePercent}%)</dt><dd className="text-right">{usd(q.feeCents)}</dd></>}
+            {q.feeCents > 0 && <><dt>{q.feeLabel}</dt><dd className="text-right">{usd(q.feeCents)}</dd></>}
             <dt className="font-semibold">Total</dt><dd className="text-right font-semibold">{usd(q.totalCents)}</dd>
           </dl>
-          {q.feeCents > 0 && <p className="text-xs text-slate-500">To skip the surcharge, go back and pay with a bank account or debit card.</p>}
+          {q.feeCents > 0 && <p className="text-xs text-slate-500">Fees depend on how you pay. To compare, go back and choose another way to pay.</p>}
           <div className="flex flex-wrap gap-2">
             <button type="button" className="btn" onClick={confirm} disabled={busy}>{busy ? "Paying…" : `Pay ${usd(q.totalCents)}`}</button>
             <button type="button" className="btn-ghost" onClick={() => setStep("enter")} disabled={busy}>Change payment method</button>
@@ -221,7 +219,7 @@ function Autopay({ stripe, leaseId, rentCents, rentDueDay, autopay, onDone }: {
         <div className="space-y-2 text-sm">
           <p>{q.label} will be charged your balance due on the {ordinal(day)} of each month.</p>
           <p>{q.feeCents > 0
-            ? `This is a credit card, so each charge adds a ${q.feePercent}% surcharge (for ${usd(q.baseCents)} rent, that's ${usd(q.feeCents)}). A bank account or debit card is free.`
+            ? `Each charge adds a ${q.feeLabel.toLowerCase()} (for ${usd(q.baseCents)}, that's ${usd(q.feeCents)}).`
             : "No fee."}</p>
           <p className="text-xs text-slate-500">By turning on autopay you allow Amkor Holdings, LLC to make these charges until you turn autopay off here.</p>
           <div className="flex flex-wrap gap-2">

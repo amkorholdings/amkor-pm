@@ -2,7 +2,7 @@ import "server-only";
 import type Stripe from "stripe";
 import { supabaseAdmin } from "./supabase/admin";
 import { stripe, describeMethod, definitelyNotCharged, type MethodPreview } from "./stripe";
-import { surchargeCents, fromCents, type FeeSettings } from "./fees";
+import { tenantFeeCents, feeKind, feeLabel, fromCents, DEFAULT_FEES, type FeeSettings } from "./fees";
 import { audit } from "./audit";
 import { today, money } from "./format";
 import { paymentAlert } from "./payment-alerts";
@@ -16,11 +16,23 @@ import { paymentAlert } from "./payment-alerts";
 type Db = ReturnType<typeof supabaseAdmin>;
 
 export async function feeSettings(db: Db = supabaseAdmin()): Promise<FeeSettings> {
-  const { data } = await db.from("settings").select("card_fee_percent, card_cost_percent, card_cost_fixed").eq("id", 1).single();
+  const { data } = await db.from("settings")
+    .select("card_fee_percent, card_cost_percent, card_cost_fixed, ach_fee_percent, ach_fee_fixed, ach_fee_cap, debit_fee_fixed, no_extra_fee_states").eq("id", 1).single();
+  const d = DEFAULT_FEES;
+  const n = (v: unknown, fb: number) => (v == null ? fb : Number(v));
   return {
-    percent: Number(data?.card_fee_percent ?? 0),
-    cost: { percent: Number(data?.card_cost_percent ?? 2.9), fixed: Number(data?.card_cost_fixed ?? 0.3) },
+    percent: n(data?.card_fee_percent, d.percent),
+    cost: { percent: n(data?.card_cost_percent, d.cost.percent), fixed: n(data?.card_cost_fixed, d.cost.fixed) },
+    bank: { percent: n(data?.ach_fee_percent, d.bank.percent), fixed: n(data?.ach_fee_fixed, d.bank.fixed), cap: data ? (data.ach_fee_cap == null ? null : Number(data.ach_fee_cap)) : d.bank.cap },
+    debitFixed: n(data?.debit_fee_fixed, d.debitFixed),
+    noExtraFeeStates: (data?.no_extra_fee_states as string[] | null) ?? d.noExtraFeeStates,
   };
+}
+
+/** The state the lease's home is in; bank and debit fees depend on it. */
+export async function leaseState(db: Db, leaseId: string): Promise<string | null> {
+  const { data } = await db.from("leases").select("units(properties(state))").eq("id", leaseId).single();
+  return (data?.units as unknown as { properties: { state: string | null } } | null)?.properties?.state ?? null;
 }
 
 /**
@@ -51,7 +63,7 @@ async function ensureCustomer(db: Db, tenantId: string): Promise<string> {
   return c.id;
 }
 
-export type Quote = { label: string; method: "card" | "ach"; baseCents: number; feeCents: number; totalCents: number; feePercent: number };
+export type Quote = { label: string; method: "card" | "ach"; baseCents: number; feeCents: number; totalCents: number; feeLabel: string };
 
 async function previewToken(tokenId: string): Promise<MethodPreview> {
   if (!/^ctoken_[A-Za-z0-9]+$/.test(tokenId)) throw new Error("Invalid payment details. Please enter them again.");
@@ -68,18 +80,19 @@ function methodOf(m: MethodPreview): "card" | "ach" {
 }
 
 /** The fee for the card or bank the tenant entered, worked out from Stripe's own record of it. */
-export async function quote(tokenId: string, baseCents: number): Promise<Quote> {
+export async function quote(tokenId: string, baseCents: number, leaseId: string): Promise<Quote> {
+  const db = supabaseAdmin();
   const m = await previewToken(tokenId);
-  const fee = surchargeCents(baseCents, m, await feeSettings());
+  const fee = tenantFeeCents(baseCents, m, await feeSettings(db), await leaseState(db, leaseId));
   return {
     label: describeMethod(m), method: methodOf(m), baseCents, feeCents: fee, totalCents: baseCents + fee,
-    feePercent: fee ? Math.round((fee / baseCents) * 10000) / 100 : 0,
+    feeLabel: feeLabel(feeKind(m), fee, baseCents),
   };
 }
 
 const description = (label: string, baseCents: number, feeCents: number, autopay = false) =>
   `${autopay ? "Autopay rent payment" : "Rent payment"} ${label} ${money(baseCents / 100)}` +
-  (feeCents ? ` + credit card surcharge ${money(feeCents / 100)}` : "");
+  (feeCents ? ` + processing fee ${money(feeCents / 100)}` : "");
 
 export type PayResult =
   | { status: "succeeded" | "processing" | "checking"; checkout_id: string }
@@ -91,7 +104,7 @@ export async function payNow(o: {
   baseCents: number; tokenId: string; quotedTotalCents: number; origin: string;
 }): Promise<PayResult> {
   const db = supabaseAdmin();
-  const q = await quote(o.tokenId, o.baseCents);
+  const q = await quote(o.tokenId, o.baseCents, o.leaseId);
   if (q.totalCents !== o.quotedTotalCents) return { status: "failed", message: "The total changed. Please review it and try again." };
   const customer = await ensureCustomer(db, o.tenantId);
   const { data: co, error } = await db.from("portal_checkouts").insert({
@@ -325,7 +338,7 @@ export async function runAutopay(asOf = today()) {
     } else {
       const base = await amountDueCents(db, e.lease_id, { forAutopay: true });
       if (base < 100) { out.nothing_due++; continue; }
-      const fee = surchargeCents(base, { type: e.method_type === "card" ? "card" : "us_bank_account", card: { funding: e.card_funding } }, fees);
+      const fee = tenantFeeCents(base, { type: e.method_type === "card" ? "card" : "us_bank_account", card: { funding: e.card_funding } }, fees, await leaseState(db, e.lease_id));
       const { data: ins, error } = await db.from("portal_checkouts").insert({
         lease_id: e.lease_id, tenant_id: e.tenant_id, method: e.method_type === "card" ? "card" : "ach",
         base_cents: base, fee_cents: fee, status: "started", payment_label: e.label, autopay_id: e.id, autopay_run_on: asOf,

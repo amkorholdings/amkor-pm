@@ -4,7 +4,8 @@ import { requireTenant } from "@/lib/auth";
 import { money } from "@/lib/format";
 import { getSecrets } from "@/lib/secrets";
 import { stripeConfigured } from "@/lib/stripe";
-import { amountDueCents, feeSettings } from "@/lib/payments";
+import { amountDueCents, feeSettings, leaseState } from "@/lib/payments";
+import { feeSummary } from "@/lib/fees";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { Flash } from "@/components/ui";
 import { PayPanel } from "@/components/pay-panel";
@@ -44,7 +45,7 @@ export default async function Pay({ searchParams }: { searchParams: Promise<{ le
       {open && (
         <PayPanel
           leaseId={lease.id} publishableKey={publishableKey} amountDueCents={due} rentCents={Math.round(Number(lease.rent_amount) * 100)}
-          feePercent={fees.percent} rentDueDay={Number(lease.rent_due_day)}
+          feeNote={feeSummary(fees, await leaseState(supabaseAdmin(), leaseId))} rentDueDay={Number(lease.rent_due_day)}
           autopay={autopay ? { label: autopay.label, day: autopay.day_of_month, lastError: autopay.last_error } : null}
         />
       )}
