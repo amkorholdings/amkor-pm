@@ -14,6 +14,13 @@ export const SECRETS = {
   stripe_webhook_secret: "STRIPE_WEBHOOK_SECRET",
   increase_api_key: "INCREASE_API_KEY",
   increase_webhook_secret: "INCREASE_WEBHOOK_SECRET",
+  plaid_client_id: "PLAID_CLIENT_ID",
+  plaid_secret: "PLAID_SECRET",
+  plaid_env: "PLAID_ENV",
+  whatsapp_access_token: "WHATSAPP_ACCESS_TOKEN",
+  whatsapp_phone_number_id: "WHATSAPP_PHONE_NUMBER_ID",
+  whatsapp_app_secret: "WHATSAPP_APP_SECRET",
+  whatsapp_verify_token: "WHATSAPP_VERIFY_TOKEN",
 } as const;
 export type SecretKey = keyof typeof SECRETS;
 export type Secrets = Record<SecretKey, string | null>;

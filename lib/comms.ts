@@ -4,7 +4,7 @@ import { supabaseAdmin } from "./supabase/admin";
 /** One normalized communication, whatever the source. */
 export type CommIn = {
   provider: string; provider_id?: string | null;
-  channel: "sms" | "call" | "voicemail" | "email" | "webchat" | "note";
+  channel: "sms" | "call" | "voicemail" | "email" | "webchat" | "note" | "whatsapp" | "messenger" | "gchat";
   direction: "inbound" | "outbound" | "internal";
   agent?: string | null; occurred_at?: string | null;
   from_address?: string | null; to_address?: string | null;
