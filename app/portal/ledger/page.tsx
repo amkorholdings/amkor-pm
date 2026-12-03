@@ -15,8 +15,13 @@ export default async function PortalLedger({ searchParams }: { searchParams: Pro
   return (
     <div className="space-y-4">
       <Link href="/portal" className="link text-sm">← Back</Link>
-      <h1 className="h1">Ledger — {lease.units.properties.name} #{lease.units.unit_number}</h1>
-      <div className="text-sm text-slate-600">Current balance: <span className="font-semibold">{money(bal?.balance)}</span></div>
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h1 className="h1">Ledger</h1>
+          <div className="text-sm text-slate-500">{lease.units.properties.name} #{lease.units.unit_number}</div>
+        </div>
+        <div className="text-right"><div className="label !mb-0">Current balance</div><div className="text-2xl font-semibold text-slate-900">{money(bal?.balance)}</div></div>
+      </div>
       <div className="card overflow-x-auto">
         <table className="table">
           <thead><tr><th>Date</th><th>Description</th><th className="text-right">Charge</th><th className="text-right">Payment</th><th className="text-right">Balance</th></tr></thead>
