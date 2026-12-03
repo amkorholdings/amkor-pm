@@ -42,7 +42,7 @@ const skipCharge = (memo: string) => /prepayment/i.test(memo.trim()); // Buildiu
 
 export async function syncBuildiumDelta(dump: DeltaDump, opts: { dryRun?: boolean } = {}) {
   const db = supabaseAdmin();
-  const sum = { leases: 0, charges_added: 0, payments_added: 0, credits_added: 0, voided: 0, returned: 0, rules_replaced: 0, rent_updated: 0, adjustments_removed: 0 as number, balance_mismatch: [] as string[], warnings: [] as string[], debug: [] as string[] };
+  const sum = { leases: 0, charges_added: 0, native_matched: 0, native_voided: 0, native_voided_amount: 0, payments_added: 0, credits_added: 0, voided: 0, returned: 0, rules_replaced: 0, rent_updated: 0, adjustments_removed: 0 as number, balance_mismatch: [] as string[], warnings: [] as string[], debug: [] as string[] };
   const { data: leases } = await db.from("leases").select("id, buildium_id, rent_amount, rent_frequency, end_date, status, lease_tenants(tenant_id, is_primary)").not("buildium_id", "is", null);
   const byBid = new Map((leases ?? []).map((l) => [String(l.buildium_id), l]));
 
@@ -54,11 +54,17 @@ export async function syncBuildiumDelta(dump: DeltaDump, opts: { dryRun?: boolea
     const tenantId = (lease.lease_tenants as { tenant_id: string; is_primary: boolean }[] | null)?.find((t) => t.is_primary)?.tenant_id ?? null;
 
     // ---- ledger rows: what Buildium has vs what we have
-    const [{ data: ourCharges, error: ourChargesErr }, { data: ourPayments }, { data: ourCredits }] = await Promise.all([
+    const [{ data: ourCharges, error: ourChargesErr }, { data: ourPayments }, { data: ourCredits }, { data: nativeCharges }] = await Promise.all([
       db.from("charges").select("id, source, voided_at").eq("lease_id", leaseId).like("source", `${SRC}*`),
       db.from("payments").select("id, reference, returned_at, voided_at").eq("lease_id", leaseId).like("reference", "buildium:*"),
       db.from("credits").select("id, source, voided_at").eq("lease_id", leaseId).like("source", `${SRC}*`),
+      // Charges amkor-pm posted itself on this Buildium lease (before 0017 stopped that). Buildium is the book of record:
+      // a Buildium charge with the same date + amount takes the native row over (nothing deleted, no duplicate);
+      // native rows Buildium never charged are voided with a reason (kept on the ledger history).
+      db.from("charges").select("id, amount, due_date, description").eq("lease_id", leaseId).in("source", ["recurring", "late_fee"]).is("voided_at", null),
     ]);
+    const natives = [...(nativeCharges ?? [])];
+    const claims: { id: string; source: string }[] = [];
     // Only rows that carry a Buildium transaction id take part (not the cutover balance adjustments).
     const idSrc = /^import:buildium #\d+$/, idRef = /^buildium:\d+$/;
     const ourChargeRows = (ourCharges ?? []).filter((c) => idSrc.test(c.source));
@@ -78,6 +84,10 @@ export async function syncBuildiumDelta(dump: DeltaDump, opts: { dryRun?: boolea
         case "Charge":
           seen.add(srcOf(e.Id));
           if (skipCharge(memo)) break;
+          if (!haveCharge.has(srcOf(e.Id))) {
+            const i = natives.findIndex((n) => n.due_date === date && Math.abs(Number(n.amount) - amt) < 0.005);
+            if (i >= 0) { claims.push({ id: natives[i].id, source: srcOf(e.Id) }); natives.splice(i, 1); break; }
+          }
           if (!haveCharge.has(srcOf(e.Id))) charges.push({ lease_id: leaseId, category: categoryOf(memo, gl), description: memo || gl || "Charge", amount: amt, due_date: date, source: srcOf(e.Id) });
           break;
         case "Payment":
@@ -88,9 +98,10 @@ export async function syncBuildiumDelta(dump: DeltaDump, opts: { dryRun?: boolea
           reversals.push({ ref: e.ReversedTransactionId ? refOf(e.ReversedTransactionId) : null, date, amount: amt, id: e.Id, memo });
           seen.add(srcOf(e.Id));
           break;
+        case "Applied Deposit": // Buildium moves the held deposit onto the ledger (e.g. at possession/move-out) — a credit here
         case "Credit":
           seen.add(srcOf(e.Id));
-          if (!haveCredit.has(srcOf(e.Id))) credits.push({ lease_id: leaseId, category: categoryOf(memo, gl), description: memo || "Credit", amount: amt, credit_date: date, source: srcOf(e.Id) });
+          if (!haveCredit.has(srcOf(e.Id))) credits.push({ lease_id: leaseId, category: e.TransactionType === "Applied Deposit" ? "DEPOSIT" : categoryOf(memo, gl), description: memo || (e.TransactionType === "Applied Deposit" ? "Deposit applied" : "Credit"), amount: amt, credit_date: date, source: srcOf(e.Id) });
           break;
       }
     }
@@ -115,7 +126,14 @@ export async function syncBuildiumDelta(dump: DeltaDump, opts: { dryRun?: boolea
     const rentTotal = Number(bl.Rent ?? 0);
     const rentFreq = rules.length ? rules.reduce((a, b) => (b.amount > a.amount ? b : a)).frequency : lease.rent_frequency;
 
+    sum.native_matched += claims.length;
+    sum.native_voided += natives.length;
+    sum.native_voided_amount = Math.round((sum.native_voided_amount + natives.reduce((a, n) => a + Number(n.amount), 0)) * 100) / 100;
+    if (natives.length) sum.warnings.push(`lease ${bl.Id}: amkor-pm charges not in Buildium → void: ${natives.map((n) => `${n.due_date} ${n.description} $${n.amount}`).join("; ")}`);
+
     if (opts.dryRun) continue;
+    for (const c of claims) await db.from("charges").update({ source: c.source }).eq("id", c.id);
+    if (natives.length) await db.from("charges").update({ voided_at: new Date().toISOString(), void_reason: "Not charged in Buildium (Buildium is the book of record for this lease until cutover)" }).in("id", natives.map((n) => n.id));
     // Small batches: every row re-runs the lease's allocation, so big inserts hit the statement timeout.
     const insertChunks = async (table: string, rows: Record<string, unknown>[]) => {
       for (let i = 0; i < rows.length; i += 10) { const { error } = await db.from(table).insert(rows.slice(i, i + 10)); if (error) { sum.warnings.push(`${table} ${bl.Id}: ${error.message}`); break; } }
