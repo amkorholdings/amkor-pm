@@ -52,7 +52,7 @@ function LeaseCard({ l }: { l: PortalLease }) {
             </div>
           )}
         </div>
-        {!ended && <Link href={`/portal/pay?lease=${l.id}`} className="btn !px-5 !py-3 !text-base">Make a payment</Link>}
+        {!ended && <Link href={`/portal/pay?lease=${l.id}`} className="btn !px-5 !py-3 !text-base">{owes <= 0 ? "Pre-Pay Rent & Fees" : "Pay Rent & Fees"}</Link>}
       </div>
 
       {l.processing.length > 0 && (
