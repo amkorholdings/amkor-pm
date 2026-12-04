@@ -140,11 +140,20 @@ export async function syncBuildiumDelta(dump: DeltaDump, opts: { dryRun?: boolea
     };
     await insertChunks("charges", charges); await insertChunks("payments", payments); await insertChunks("credits", credits);
     const now = new Date().toISOString();
-    if (gone.charges.length) await db.from("charges").update({ voided_at: now }).in("id", gone.charges);
-    if (gone.payments.length) await db.from("payments").update({ voided_at: now }).in("id", gone.payments);
-    if (gone.credits.length) await db.from("credits").update({ voided_at: now }).in("id", gone.credits);
+    // Chunked: a long id list in one .in() exceeds the request URL limit and the update silently does nothing
+    // (12/3/2026: Hush's 120 waived $0.01 late fees were not voided).
+    const voidIds = async (table: string, ids: string[]) => { for (let i = 0; i < ids.length; i += 40) { const { error } = await db.from(table).update({ voided_at: now }).in("id", ids.slice(i, i + 40)); if (error) sum.warnings.push(`void ${table} ${bl.Id}: ${error.message}`); } };
+    await voidIds("charges", gone.charges); await voidIds("payments", gone.payments); await voidIds("credits", gone.credits);
+    // A reversal is "already applied" when a payment of that amount is already marked returned on the reversal date
+    // (or a returned-payment charge carries its id). Without this, every run re-applied every historical reversal and
+    // marked a different, older payment of the same amount returned each time (12/3/2026: 18 payments wrongly returned).
+    const appliedOn = new Map<string, number>();
+    { const { data: ret } = await db.from("payments").select("amount, returned_at").eq("lease_id", leaseId).not("returned_at", "is", null).is("voided_at", null);
+      for (const p of ret ?? []) { const k = `${String(p.returned_at).slice(0, 10)}|${Number(p.amount).toFixed(2)}`; appliedOn.set(k, (appliedOn.get(k) ?? 0) + 1); } }
     for (const r of toReturn) {
       if (haveCharge.has(srcOf(r.id))) continue; // already represented as a returned-payment charge
+      const rk = `${r.date}|${r.amount.toFixed(2)}`;
+      if ((appliedOn.get(rk) ?? 0) > 0) { appliedOn.set(rk, appliedOn.get(rk)! - 1); continue; }
       let q = db.from("payments").select("id, payment_date").eq("lease_id", leaseId).is("returned_at", null).is("voided_at", null).lte("payment_date", r.date).order("payment_date", { ascending: false }).limit(1);
       q = r.ref ? q.eq("reference", r.ref) : q.eq("amount", r.amount);
       const { data: hit } = await q.maybeSingle();
