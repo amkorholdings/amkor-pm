@@ -1,40 +1,45 @@
-import { headers } from 'next/headers';
-import { createClient } from '@/lib/supabase/server';
+import Image from "next/image";
+import { requestPasswordReset, signIn, signUp } from "./actions";
 
-export default async function LoginPage({
-  searchParams,
-}: {
-  searchParams: { sent?: string; error?: string };
-}) {
-  async function sendLink(formData: FormData) {
-    'use server';
-    const email = String(formData.get('email') ?? '').trim();
-    const origin =
-      (await headers()).get('origin') ?? process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000';
-    const supabase = await createClient();
-    await supabase.auth.signInWithOtp({
-      email,
-      options: { emailRedirectTo: `${origin}/auth/callback` },
-    });
-  }
-
-  return (
-    <main className="login">
-      <h1>Sign in</h1>
-      {searchParams.error === 'not-staff' && (
-        <p className="error">This account is not set up for staff access.</p>
-      )}
-      {searchParams.sent ? (
-        <p>Check your email for the sign-in link.</p>
-      ) : (
-        <form action={sendLink} style={{ display: 'grid', gap: 12 }}>
-          <label>
-            Email
-            <input name="email" type="email" required style={{ marginTop: 6 }} />
-          </label>
-          <button type="submit">Send sign-in link</button>
+export default async function Login({ searchParams }: { searchParams: Promise<{ error?: string; message?: string; mode?: string }> }) {
+  const { error, message, mode } = await searchParams;
+  const isSignup = mode === "signup";
+  if (mode === "reset") {
+    return (
+      <div className="flex min-h-screen items-center justify-center p-4">
+        <form action={requestPasswordReset} className="card w-full max-w-sm space-y-4">
+          <div>
+            <Image src="/logo.png" alt="Amkor Holdings" width={640} height={101} priority className="mx-auto h-auto w-56" />
+            <div className="text-sm text-slate-500">Reset your password</div>
+          </div>
+          {error && <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+          <div><label className="label">Email</label><input name="email" type="email" className="input" required /></div>
+          <button className="btn w-full justify-center">Send reset link</button>
+          <a href="/login" className="link block text-center text-sm">Back to sign in</a>
         </form>
-      )}
-    </main>
+      </div>
+    );
+  }
+  return (
+    <div className="flex min-h-screen items-center justify-center p-4">
+      <form action={isSignup ? signUp : signIn} className="card w-full max-w-sm space-y-4">
+        <div>
+          <Image src="/logo.png" alt="Amkor Holdings" width={640} height={101} priority className="mx-auto h-auto w-56" />
+          <div className="text-sm text-slate-500">{isSignup ? "Create your account" : "Sign in"}</div>
+        </div>
+        {error && <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+        {message && <div className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{message}</div>}
+        {isSignup && (
+          <div><label className="label">Full name</label><input name="full_name" className="input" required /></div>
+        )}
+        <div><label className="label">Email</label><input name="email" type="email" className="input" required /></div>
+        <div><label className="label">Password</label><input name="password" type="password" minLength={8} className="input" required /></div>
+        <button className="btn w-full justify-center">{isSignup ? "Create account" : "Sign in"}</button>
+        {!isSignup && <a href="/login?mode=reset" className="link block text-center text-sm">Forgot your password?</a>}
+        <a href={isSignup ? "/login" : "/login?mode=signup"} className="link block text-center text-sm">
+          {isSignup ? "Have an account? Sign in" : "New here? Create an account"}
+        </a>
+      </form>
+    </div>
   );
 }
