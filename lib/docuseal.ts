@@ -45,7 +45,7 @@ export async function getTemplate(id: number): Promise<DsTemplate> {
 }
 
 export type DsSubmitterIn = {
-  role: string; name: string; email: string; phone?: string | null;
+  role: string; name: string; email?: string | null; phone?: string | null;
   values?: Record<string, string>; external_id?: string; metadata?: Record<string, unknown>;
 };
 export type DsSubmitterOut = { id: number; submission_id: number; slug: string; email?: string; role?: string; status?: string; embed_src?: string };
@@ -57,7 +57,7 @@ export async function createSubmission(o: {
     template_id: o.templateId, send_email: true, send_sms: !!o.sendSms, order: "preserved",
     ...(o.message ? { message: o.message } : {}),
     submitters: o.submitters.map((s) => ({
-      role: s.role, name: s.name, email: s.email, ...(s.phone ? { phone: s.phone } : {}),
+      role: s.role, name: s.name, ...(s.email ? { email: s.email } : {}), ...(s.phone ? { phone: s.phone } : {}),
       ...(s.values && Object.keys(s.values).length ? { values: s.values } : {}),
       ...(s.external_id ? { external_id: s.external_id } : {}), ...(s.metadata ? { metadata: s.metadata } : {}),
     })),
@@ -232,7 +232,7 @@ export function applyFieldMap(values: Record<string, string>, fieldMap: Record<s
 // Status sync (shared by the webhook and "Refresh status")
 // ---------------------------------------------------------------------------
 export type Signer = {
-  tenant_id: string | null; name: string; email: string; phone: string | null; role: string; slug: string | null;
+  tenant_id: string | null; name: string; email: string | null; phone: string | null; role: string; slug: string | null;
   status: "pending" | "viewed" | "completed" | "declined"; sent_at: string | null; completed_at: string | null;
 };
 const mapStatus = (s: string): Signer["status"] => (s === "completed" ? "completed" : s === "declined" ? "declined" : s === "opened" || s === "started" ? "viewed" : "pending");
@@ -252,7 +252,7 @@ export async function syncEsignRequest(requestId: string, hint?: { event?: strin
   const signers: Signer[] = (r.signers as Signer[]).map((s) => ({ ...s }));
   if (sub) {
     for (const ss of sub.submitters) {
-      const mine = signers.find((s) => (ss.email && s.email.toLowerCase() === ss.email.toLowerCase()) || (ss.role && s.role === ss.role));
+      const mine = signers.find((s) => (ss.email && s.email && s.email.toLowerCase() === ss.email.toLowerCase()) || (ss.role && s.role === ss.role));
       if (!mine) continue;
       mine.status = mapStatus(ss.status);
       if (ss.completed_at) mine.completed_at = ss.completed_at;
@@ -260,7 +260,7 @@ export async function syncEsignRequest(requestId: string, hint?: { event?: strin
     }
   }
   if (hint?.event) {
-    const target = hint.email ? signers.filter((s) => s.email.toLowerCase() === hint.email!.toLowerCase()) : [];
+    const target = hint.email ? signers.filter((s) => !!s.email && s.email.toLowerCase() === hint.email!.toLowerCase()) : [];
     for (const s of target) {
       if (hint.event === "form.completed" && s.status !== "completed") { s.status = "completed"; s.completed_at = s.completed_at ?? now; }
       else if (hint.event === "form.declined") s.status = "declined";
@@ -360,12 +360,13 @@ async function submitTemplate(d: LeaseEsignData, tpl: TemplateRow, message: stri
   d.tenants.forEach((t, i) => {
     const role = roleFor(i);
     if (!role) { warnings.push(`${tpl.name}: template has no role for ${t.name} (add "Tenant ${i + 1}") — not included`); return; }
-    if (!t.email) { warnings.push(`${t.name} has no email — not included in ${tpl.name}`); return; }
     const phone = e164(t.phone);
-    subs.push({ role, name: t.name, email: t.email, phone, values: valuesFor(role), external_id: `${d.lease.id}:${t.id}`, metadata: { lease_id: d.lease.id, tenant_id: t.id } });
-    signers.push({ tenant_id: t.id, name: t.name, email: t.email, phone, role, slug: null, status: "pending", sent_at: nowIso, completed_at: null });
+    if (!t.email && !phone) { warnings.push(`${t.name} has no email or phone — not included in ${tpl.name}; mail them a paper copy`); return; }
+    if (!t.email) warnings.push(`${t.name} has no email — ${tpl.name} goes by text only`);
+    subs.push({ role, name: t.name, email: t.email || null, phone, values: valuesFor(role), external_id: `${d.lease.id}:${t.id}`, metadata: { lease_id: d.lease.id, tenant_id: t.id } });
+    signers.push({ tenant_id: t.id, name: t.name, email: t.email || null, phone, role, slug: null, status: "pending", sent_at: nowIso, completed_at: null });
   });
-  if (subs.length === 0) throw new Error(`No tenant with an email address to send ${tpl.name} to`);
+  if (subs.length === 0) throw new Error(`No tenant has an email or phone number to send ${tpl.name} to — mail a paper copy`);
   if (landlordRole) {
     subs.push({ role: landlordRole, name: LANDLORD.name, email: LANDLORD.email, values: valuesFor(landlordRole), metadata: { lease_id: d.lease.id } });
     signers.push({ tenant_id: null, name: LANDLORD.name, email: LANDLORD.email, phone: null, role: landlordRole, slug: null, status: "pending", sent_at: nowIso, completed_at: null });
@@ -380,7 +381,7 @@ async function submitTemplate(d: LeaseEsignData, tpl: TemplateRow, message: stri
   });
   if (!out.length || !out[0].submission_id) throw new Error("DocuSeal returned no submission");
   for (const s of signers) {
-    const hit = out.find((o) => (o.email && o.email.toLowerCase() === s.email.toLowerCase() && (!o.role || o.role === s.role)) || o.role === s.role);
+    const hit = out.find((o) => (o.email && s.email && o.email.toLowerCase() === s.email.toLowerCase() && (!o.role || o.role === s.role)) || o.role === s.role);
     if (hit?.slug) s.slug = hit.slug;
   }
   return { submissionId: out[0].submission_id, signers };
