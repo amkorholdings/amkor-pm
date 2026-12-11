@@ -2,9 +2,9 @@ import Link from "next/link";
 import { date } from "@/lib/format";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { signedUrl } from "@/lib/documents";
-import { docusealConfigured, type Signer } from "@/lib/docuseal";
+import { docusealConfigured, syncEsignRequest, type Signer } from "@/lib/docuseal";
 import { Badge, Field } from "@/components/ui";
-import { markSignedManually, refreshEsign, resendEsign, sendEsignForm, voidEsign } from "../../esign-actions";
+import { markSignedManually, resendEsign, sendEsignForm, voidEsign } from "../../esign-actions";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const TONE: Record<string, string> = {
@@ -20,10 +20,20 @@ export async function EsignCard({ lease }: { lease: any }) {
   const id: string = lease.id;
   const db = supabaseAdmin();
   const configured = docusealConfigured();
-  const [{ data: reqs }, { data: manualTpls }] = await Promise.all([
+  const [{ data: initialReqs }, { data: manualTpls }] = await Promise.all([
     db.from("esign_requests").select("*, esign_templates(key, name)").eq("lease_id", id).order("created_at"),
     db.from("esign_templates").select("key, name").eq("active", true).not("docuseal_template_id", "is", null).not("applies_when", "in", "(always,home_lease,lot_lease,has_pet)").order("sort_order"),
   ]);
+  // Auto-sync open requests against live DocuSeal status on page load
+  const hasOpenReqs = (initialReqs ?? []).some((r) => ["sent", "viewed", "partially_signed"].includes(r.status));
+  if (configured && hasOpenReqs) {
+    await Promise.allSettled(
+      (initialReqs ?? []).filter((r) => ["sent", "viewed", "partially_signed"].includes(r.status)).map((r) => syncEsignRequest(r.id))
+    );
+  }
+  const { data: reqs } = configured && hasOpenReqs
+    ? await db.from("esign_requests").select("*, esign_templates(key, name)").eq("lease_id", id).order("created_at")
+    : { data: initialReqs };
   const links = new Map<string, string | null>();
   await Promise.all((reqs ?? []).map(async (r) => { if (r.storage_path) links.set(r.id, await signedUrl("lease-documents", r.storage_path, 600)); }));
   const open = (reqs ?? []).filter((r) => ["sent", "viewed", "partially_signed"].includes(r.status));
@@ -41,8 +51,8 @@ export async function EsignCard({ lease }: { lease: any }) {
 
       {!configured && (
         <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-          E-signing isn&apos;t connected yet — add <code>DOCUSEAL_API_KEY</code> in Vercel and set up templates in{" "}
-          <Link href="/settings/esign" className="link">Settings → E-signing</Link>. You can still mark the lease signed manually below.
+          E-signing isn&apos;t connected yet â add <code>DOCUSEAL_API_KEY</code> in Vercel and set up templates in{" "}
+          <Link href="/settings/esign" className="link">Settings â E-signing</Link>. You can still mark the lease signed manually below.
         </div>
       )}
 
@@ -101,12 +111,6 @@ export async function EsignCard({ lease }: { lease: any }) {
             )}
             <button className="btn">{(reqs ?? []).length ? "Send remaining documents" : "Send for signature"}</button>
             <div className="text-xs text-slate-500">Documents already sent or signed are skipped.</div>
-          </form>
-        )}
-        {configured && open.length > 0 && (
-          <form action={refreshEsign}>
-            <input type="hidden" name="lease_id" value={id} />
-            <button className="btn-ghost">Refresh status</button>
           </form>
         )}
       </div>
