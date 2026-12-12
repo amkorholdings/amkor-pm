@@ -3,6 +3,7 @@ import Link from "next/link";
 import { AppNav } from "@/components/nav";
 import { requireStaff } from "@/lib/auth";
 import { signOut } from "@/app/login/actions";
+import { AIAssistant } from "@/components/ai-assist/AIAssistant";
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
   const { user } = await requireStaff();
@@ -22,6 +23,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         </form>
       </aside>
       <main className="flex-1 p-4 md:p-8">{children}</main>
+      <AIAssistant />
     </div>
   );
 }

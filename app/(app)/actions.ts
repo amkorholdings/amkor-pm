@@ -213,6 +213,26 @@ export async function addCredit(f: FormData) {
   redirect(`/leases/${leaseId}`);
 }
 
+export async function addChargeOrCredit(f: FormData) {
+  const { sb, actor } = await ctx();
+  const leaseId = s(f, "lease_id")!;
+  const type = s(f, "entry_type") ?? "charge";
+  const entryDate = s(f, "entry_date")!;
+  if (type === "credit") {
+    const row = { lease_id: leaseId, category: s(f, "category") ?? "RENT", description: s(f, "description")!, amount: n(f, "amount")!, credit_date: entryDate, source: "manual" };
+    const { data, error } = await sb.from("credits").insert(row).select("id").single();
+    if (error) fail(`/leases/${leaseId}`, error.message);
+    await audit(actor, "credit.create", "credits", data.id, row);
+  } else {
+    const row = { lease_id: leaseId, category: s(f, "category") ?? "OTHER", description: s(f, "description")!, amount: n(f, "amount")!, due_date: entryDate, source: "manual" };
+    const { data, error } = await sb.from("charges").insert(row).select("id").single();
+    if (error) fail(`/leases/${leaseId}`, error.message);
+    await audit(actor, "charge.create", "charges", data.id, row);
+  }
+  revalidatePath(`/leases/${leaseId}`);
+  redirect(`/leases/${leaseId}`);
+}
+
 export async function recordPayment(f: FormData) {
   const { sb, actor } = await ctx();
   const leaseId = s(f, "lease_id")!;
