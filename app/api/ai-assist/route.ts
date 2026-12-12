@@ -1,7 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import Anthropic from "@anthropic-ai/sdk";
-
-const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
 export async function POST(req: NextRequest) {
   try {
@@ -36,24 +33,43 @@ You help the property manager (Eric) work faster. You can answer questions about
 - If Eric asks you to make a change, tell him exactly which form/button to use on the page.
 - Never say "I cannot access the database" — instead explain what you can see from context and what Eric can do.`;
 
-    const response = await client.messages.create({
-      model: "claude-sonnet-4-5",
-      max_tokens: 1024,
-      system: systemPrompt,
-      messages: [
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ...history.map((m: any) => ({ role: m.role as "user" | "assistant", content: m.content })),
-        { role: "user", content: message },
-      ],
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const messages = [
+      ...history.map((m: any) => ({ role: m.role as "user" | "assistant", content: m.content })),
+      { role: "user", content: message },
+    ];
+
+    const res = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: {
+        "x-api-key": process.env.ANTHROPIC_API_KEY ?? "",
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-4-5",
+        max_tokens: 1024,
+        system: systemPrompt,
+        messages,
+      }),
     });
 
-    const reply = response.content[0]?.type === "text"
-      ? response.content[0].text
-      : "Sorry, I couldn't generate a response.";
+    if (!res.ok) {
+      throw new Error(`Anthropic API error: ${res.status}`);
+    }
+
+    const data = await res.json();
+    const reply =
+      data.content?.[0]?.type === "text"
+        ? data.content[0].text
+        : "Sorry, I couldn't generate a response.";
 
     return NextResponse.json({ reply });
   } catch (err) {
     console.error("AI assist error:", err);
-    return NextResponse.json({ reply: "Sorry, there was an error connecting to the AI service." }, { status: 500 });
+    return NextResponse.json(
+      { reply: "Sorry, there was an error connecting to the AI service." },
+      { status: 500 }
+    );
   }
 }
