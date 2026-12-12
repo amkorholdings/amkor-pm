@@ -5,7 +5,7 @@ import { requireStaff } from "@/lib/auth";
 import { audit } from "@/lib/audit";
 
 const DIRECTIVE_HOOK = process.env.INBOX_DIRECTIVE_WEBHOOK ?? "";
-const AGENTS = ["Leah", "Sakura", "Collin", "Corey", "Emily", "Tex"];
+const AGENTS = ["Leah", "April", "Sakura", "Colin", "Veronica", "Corey", "Emily", "Tex"];
 
 const s = (f: FormData, k: string) => { const v = f.get(k); return v === null || String(v).trim() === "" ? null : String(v).trim(); };
 const back = (key: string, msg: string, kind: "message" | "error" = "message") =>
