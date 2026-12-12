@@ -9,8 +9,8 @@ import {
 } from "@/lib/inbox";
 
 export const dynamic = "force-dynamic";
-const AGENTS = ["all", "Leah", "April", "Collin", "Veronica", "Emily"];
-const REPLY_AGENTS = ["Leah", "Sakura", "Collin", "Corey", "Emily", "Tex"];
+const AGENTS = ["all", "Leah", "April", "Colin", "Veronica", "Emily"];
+const REPLY_AGENTS = ["Leah", "April", "Sakura", "Colin", "Veronica", "Corey"];
 
 const FOLDERS: { key: string; label: string }[] = [
   { key: "needs", label: "Needs you" }, { key: "all", label: "All" }, { key: "prospect", label: "Prospects" },
