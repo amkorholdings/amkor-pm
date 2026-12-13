@@ -10,6 +10,7 @@ import {
   docusealConfigured, getTemplate, refreshLeaseEsign, resendEsignRequest, sendLeaseEsign, sendLeaseEsignFromPdf, voidEsignRequest,
   type SendResult,
 } from "@/lib/docuseal";
+import { jotformConfigured, sendLeaseViaJotform, type JfSigner } from "@/lib/jotform-sign";
 
 const s = (f: FormData, k: string) => {
   const v = f.get(k);
@@ -120,6 +121,52 @@ export async function markSignedManually(f: FormData) {
   await audit(actor, "esign.manual", "leases", id, { activated: activating, file: upload?.path ?? null, on: today() });
   revalidatePath(back);
   return go(back, "message", activating ? "Marked signed — lease is now active." : "Marked signed.");
+}
+
+// ---------------------------------------------------------------- delete voided
+export async function deleteEsignRequest(x: string | FormData) {
+  const { actor } = await actorOf();
+  const id = reqId(x);
+  const lease = await leaseOfRequest(id);
+  const { error } = await supabaseAdmin()
+    .from("esign_requests")
+    .delete()
+    .eq("id", id)
+    .eq("status", "voided");
+  if (error) {
+    if (typeof x !== "string") return go(`/leases/${lease}`, "error", error.message);
+    throw error;
+  }
+  await audit(actor, "esign.delete", "esign_requests", id, {});
+  if (lease) revalidatePath(`/leases/${lease}`);
+  if (typeof x !== "string") return go(`/leases/${lease ?? ""}`, "message", "Deleted.");
+}
+
+// ---------------------------------------------------------------- jotform sign
+
+/** Form action: build signers from lease tenants and send via Jotform Sign. */
+export async function sendJotformAction(f: FormData) {
+  const { actor } = await actorOf();
+  const id = s(f, "lease_id")!;
+  const back = `/leases/${id}`;
+
+  if (!jotformConfigured()) return go(back, "error", "Jotform Sign is not configured — add JOTFORM_API_KEY in Vercel settings.");
+
+  // Build signer list from form fields
+  const signers: JfSigner[] = [];
+  const names = f.getAll("signer_name").map(String);
+  const emails = f.getAll("signer_email").map(String);
+  const roles = f.getAll("signer_role").map(String);
+  for (let i = 0; i < names.length; i++) {
+    if (names[i]) signers.push({ name: names[i], email: emails[i] || null, role: roles[i] || "Tenant", order: i + 1 });
+  }
+
+  if (signers.length === 0) return go(back, "error", "No signers found — make sure the lease has at least one tenant.");
+
+  const result = await sendLeaseViaJotform(id, signers, actor);
+  revalidatePath(back);
+  return go(back, result.ok ? "message" : "error",
+    result.ok ? `Lease sent for signature via Jotform Sign (${signers.length} signer${signers.length !== 1 ? "s" : ""}).` : (result.error ?? "Failed to send via Jotform Sign."));
 }
 
 // ---------------------------------------------------------------- draft lease (PDF review flow)

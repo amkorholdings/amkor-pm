@@ -54,7 +54,7 @@ export async function createSubmission(o: {
   templateId: number; submitters: DsSubmitterIn[]; message?: { subject: string; body: string }; sendSms?: boolean;
 }): Promise<DsSubmitterOut[]> {
   const r = await ds<any>("POST", "/submissions", {
-    template_id: o.templateId, send_email: true, send_sms: !!o.sendSms, order: "preserved",
+    template_id: o.templateId, send_email: true, send_sms: !!o.sendSms, order: "random",
     ...(o.message ? { message: o.message } : {}),
     submitters: o.submitters.map((s) => ({
       role: s.role, name: s.name, ...(s.email ? { email: s.email } : {}), ...(s.phone ? { phone: s.phone } : {}),
@@ -542,9 +542,7 @@ export async function sendLeaseEsignFromPdf(
 
     if (subs.length === 0) throw new Error("No tenants have an email or phone to send the lease to — add contact info first");
 
-    // Always add landlord last
-    subs.push({ role: landlordRole, name: LANDLORD.name, email: LANDLORD.email, metadata: { lease_id: leaseId } });
-    signers.push({ tenant_id: null, name: LANDLORD.name, email: LANDLORD.email, phone: null, role: landlordRole, slug: null, status: "pending", sent_at: nowIso, completed_at: null });
+    // Landlord signature is pre-stamped on the PDF — no landlord submitter needed
 
     // Sort to match template role order
     if (roles.length > 0) {
