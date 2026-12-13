@@ -1,8 +1,30 @@
 "use client";
 
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { NCLeaseData } from "@/lib/nc-lease-pdf";
 import { useRouter } from "next/navigation";
+
+// ── Buildium Document Types ───────────────────────────────────────────────────
+
+interface BuildiumDoc {
+  path: string;
+  name: string;
+  size: number;
+  buildiumId: string;
+  tenants: string;
+  property: string;
+  unit: string;
+  state: string;
+}
+
+interface BuildiumGroup {
+  property: string;
+  unit: string;
+  tenants: string;
+  state: string;
+  buildiumId: string;
+  docs: BuildiumDoc[];
+}
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -254,12 +276,89 @@ export function LeaseEditorClient({ leaseId, initialData, signers }: Props) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [showSendConfirm, setShowSendConfirm] = useState(false);
 
+  // Left panel tab: "fields" | "documents"
+  const [leftTab, setLeftTab] = useState<"fields" | "documents">("fields");
+
+  // Buildium Document Library state
+  const [docGroups, setDocGroups] = useState<BuildiumGroup[]>([]);
+  const [docLoading, setDocLoading] = useState(false);
+  const [docError, setDocError] = useState<string | null>(null);
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
+  const [docStateFilter, setDocStateFilter] = useState<"ALL" | "NC" | "OR">("ALL");
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+  const [isImporting, setIsImporting] = useState(false);
+
   // AI drawer state
   const [aiOpen, setAiOpen] = useState(false);
   const [aiInput, setAiInput] = useState("");
   const [aiMessages, setAiMessages] = useState<AiMessage[]>([]);
   const [aiLoading, setAiLoading] = useState(false);
   const aiInputRef = useRef<HTMLTextAreaElement>(null);
+
+  // Load buildium docs when Documents tab opens
+  useEffect(() => {
+    if (leftTab !== "documents" || docGroups.length > 0 || docLoading) return;
+    setDocLoading(true);
+    setDocError(null);
+    fetch("/api/buildium-documents")
+      .then((r) => r.json())
+      .then((json) => {
+        setDocGroups(json.groups ?? []);
+      })
+      .catch((e) => setDocError(String(e)))
+      .finally(() => setDocLoading(false));
+  }, [leftTab, docGroups.length, docLoading]);
+
+  const toggleDoc = useCallback((path: string) => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path); else next.add(path);
+      return next;
+    });
+  }, []);
+
+  const toggleGroup = useCallback((buildiumId: string) => {
+    setExpandedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(buildiumId)) next.delete(buildiumId); else next.add(buildiumId);
+      return next;
+    });
+  }, []);
+
+  const handleImportDocs = useCallback(async () => {
+    if (selectedPaths.size === 0) return;
+    setIsImporting(true);
+    setStatus(`Importing ${selectedPaths.size} document(s)…`);
+    try {
+      const res = await fetch("/api/buildium-documents/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths: Array.from(selectedPaths) }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Import failed");
+
+      // Apply extracted fields
+      if (json.fields && Object.keys(json.fields).length > 0) {
+        setData((prev) => ({ ...prev, ...json.fields }));
+        setStatus(`✅ Imported ${json.docCount} doc(s) — fields pre-filled from AI.`);
+      } else {
+        setStatus(`✅ Imported ${json.docCount} doc(s) — merged PDF ready.`);
+      }
+
+      // Show merged PDF in preview
+      if (json.mergedUrl) {
+        setPdfUrl(json.mergedUrl);
+      }
+
+      // Switch back to fields tab
+      setLeftTab("fields");
+    } catch (err) {
+      setStatus(`❌ Import failed: ${String(err)}`);
+    } finally {
+      setIsImporting(false);
+    }
+  }, [selectedPaths]);
 
   const updateField = useCallback(<K extends keyof NCLeaseData>(key: K, value: NCLeaseData[K]) => {
     setData((prev) => ({ ...prev, [key]: value }));
@@ -386,11 +485,31 @@ export function LeaseEditorClient({ leaseId, initialData, signers }: Props) {
       {/* MAIN BODY */}
       <div style={{ display: "flex", flex: 1, overflow: "hidden" }}>
 
-        {/* LEFT: FORM */}
-        <div style={{ width: 320, background: "#fff", borderRight: "1px solid #e2e8f0", overflowY: "auto", flexShrink: 0 }}>
-          <div style={{ padding: "12px 16px", borderBottom: "1px solid #e2e8f0", fontWeight: 700, fontSize: 12, color: "#64748b", letterSpacing: ".05em" }}>
-            LEASE FIELDS
+        {/* LEFT: FORM + DOCUMENTS */}
+        <div style={{ width: 340, background: "#fff", borderRight: "1px solid #e2e8f0", display: "flex", flexDirection: "column", flexShrink: 0 }}>
+
+          {/* Tab switcher */}
+          <div style={{ display: "flex", borderBottom: "2px solid #e2e8f0", flexShrink: 0 }}>
+            {(["fields", "documents"] as const).map((tab) => (
+              <button
+                key={tab}
+                onClick={() => setLeftTab(tab)}
+                style={{
+                  flex: 1, padding: "10px 0", border: "none", background: "transparent",
+                  fontWeight: 700, fontSize: 12, letterSpacing: ".05em",
+                  color: leftTab === tab ? "#1a2d50" : "#94a3b8",
+                  borderBottom: leftTab === tab ? "2px solid #1a2d50" : "2px solid transparent",
+                  marginBottom: -2, cursor: "pointer", textTransform: "uppercase",
+                }}
+              >
+                {tab === "fields" ? "📝 Fields" : "📂 Documents"}
+              </button>
+            ))}
           </div>
+
+          {/* FIELDS TAB */}
+          {leftTab === "fields" && (
+          <div style={{ overflowY: "auto", flex: 1 }}>
           {FIELD_GROUPS.map((group) => (
             <div key={group.label} style={{ borderBottom: "1px solid #e2e8f0" }}>
               <button
@@ -433,6 +552,139 @@ export function LeaseEditorClient({ leaseId, initialData, signers }: Props) {
               </div>
             ))}
           </div>
+          </div>
+          )} {/* end FIELDS TAB */}
+
+          {/* DOCUMENTS TAB */}
+          {leftTab === "documents" && (
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+            {/* Import button + state filter */}
+            <div style={{ padding: "10px 12px", borderBottom: "1px solid #e2e8f0", flexShrink: 0 }}>
+              <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+                {(["ALL", "NC", "OR"] as const).map((s) => (
+                  <button key={s} onClick={() => setDocStateFilter(s)} style={{
+                    padding: "3px 10px", borderRadius: 4, border: "1px solid",
+                    borderColor: docStateFilter === s ? "#1a2d50" : "#e2e8f0",
+                    background: docStateFilter === s ? "#1a2d50" : "#fff",
+                    color: docStateFilter === s ? "#fff" : "#64748b",
+                    fontSize: 11, fontWeight: 700, cursor: "pointer",
+                  }}>{s}</button>
+                ))}
+                <span style={{ marginLeft: "auto", fontSize: 11, color: "#94a3b8", alignSelf: "center" }}>
+                  {selectedPaths.size} selected
+                </span>
+              </div>
+              <button
+                onClick={handleImportDocs}
+                disabled={selectedPaths.size === 0 || isImporting}
+                style={{
+                  width: "100%", padding: "8px 0", background: selectedPaths.size > 0 ? "#1a2d50" : "#e2e8f0",
+                  color: selectedPaths.size > 0 ? "#fff" : "#94a3b8", border: "none", borderRadius: 6,
+                  fontWeight: 700, fontSize: 13, cursor: selectedPaths.size > 0 && !isImporting ? "pointer" : "not-allowed",
+                }}
+              >
+                {isImporting ? "⏳ Importing…" : `📥 Open in Editor (${selectedPaths.size})`}
+              </button>
+            </div>
+
+            {/* Doc list */}
+            <div style={{ flex: 1, overflowY: "auto" }}>
+              {docLoading && (
+                <div style={{ padding: 24, textAlign: "center", color: "#94a3b8", fontSize: 13 }}>
+                  Loading documents…
+                </div>
+              )}
+              {docError && (
+                <div style={{ padding: 16, color: "#ef4444", fontSize: 12 }}>Error: {docError}</div>
+              )}
+              {!docLoading && !docError && docGroups.length === 0 && (
+                <div style={{ padding: 24, textAlign: "center", color: "#94a3b8", fontSize: 13 }}>
+                  No Buildium documents found.
+                </div>
+              )}
+              {docGroups
+                .filter((g) => docStateFilter === "ALL" || g.state === docStateFilter)
+                .map((group) => {
+                  const groupKey = group.buildiumId;
+                  const isExpanded = expandedGroups.has(groupKey);
+                  const selectedInGroup = group.docs.filter((d) => selectedPaths.has(d.path)).length;
+                  return (
+                    <div key={groupKey} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      {/* Group header */}
+                      <button
+                        onClick={() => toggleGroup(groupKey)}
+                        style={{
+                          width: "100%", textAlign: "left", background: isExpanded ? "#f0f7ff" : "#fafafa",
+                          border: "none", padding: "8px 12px", cursor: "pointer",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <span style={{ fontSize: 11, color: "#94a3b8" }}>{isExpanded ? "▼" : "▶"}</span>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontWeight: 700, fontSize: 12, color: "#1e293b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                              {group.property}{group.unit ? ` — ${group.unit}` : ""}
+                            </div>
+                            <div style={{ fontSize: 11, color: "#64748b", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                              {group.tenants || "Unknown"}
+                            </div>
+                          </div>
+                          <span style={{ fontSize: 10, background: group.state === "NC" ? "#dbeafe" : "#dcfce7", color: group.state === "NC" ? "#1d4ed8" : "#15803d", borderRadius: 3, padding: "1px 5px", fontWeight: 700 }}>
+                            {group.state}
+                          </span>
+                          {selectedInGroup > 0 && (
+                            <span style={{ fontSize: 10, background: "#b8963e", color: "#fff", borderRadius: 10, padding: "1px 6px", fontWeight: 700 }}>
+                              {selectedInGroup}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: 10, color: "#94a3b8", marginTop: 2, marginLeft: 17 }}>
+                          {group.docs.length} doc{group.docs.length !== 1 ? "s" : ""}
+                        </div>
+                      </button>
+
+                      {/* Docs list */}
+                      {isExpanded && (
+                        <div style={{ background: "#fff", padding: "4px 8px 8px" }}>
+                          {group.docs.map((doc) => {
+                            const checked = selectedPaths.has(doc.path);
+                            return (
+                              <label
+                                key={doc.path}
+                                style={{
+                                  display: "flex", alignItems: "flex-start", gap: 8, padding: "5px 6px",
+                                  cursor: "pointer", borderRadius: 4,
+                                  background: checked ? "#f0f7ff" : "transparent",
+                                  marginBottom: 2,
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleDoc(doc.path)}
+                                  style={{ marginTop: 2, flexShrink: 0 }}
+                                />
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontSize: 12, color: "#1e293b", fontWeight: checked ? 600 : 400, wordBreak: "break-all" }}>
+                                    {doc.name}
+                                  </div>
+                                  {doc.size > 0 && (
+                                    <div style={{ fontSize: 10, color: "#94a3b8" }}>
+                                      {doc.size > 1000000 ? `${(doc.size / 1000000).toFixed(1)}MB` : `${Math.round(doc.size / 1024)}KB`}
+                                    </div>
+                                  )}
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+          )} {/* end DOCUMENTS TAB */}
+
         </div>
 
         {/* RIGHT: PREVIEW */}
