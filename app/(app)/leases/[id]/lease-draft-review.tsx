@@ -33,11 +33,20 @@ export async function LeaseDraftReview({ lease }: { lease: any }) {
 
   return (
     <div className="card space-y-4 border-2 border-amber-200 bg-amber-50/40">
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="h2 mb-0">Draft Lease Review</div>
-        {draftUrl
-          ? <span className="badge bg-amber-100 text-amber-800">Draft ready — awaiting your review</span>
-          : <span className="badge bg-slate-100 text-slate-600">No draft uploaded yet</span>}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="h2 mb-0">Draft Lease Review</div>
+          {draftUrl
+            ? <span className="badge bg-amber-100 text-amber-800">Draft ready — awaiting your review</span>
+            : <span className="badge bg-slate-100 text-slate-600">No draft uploaded yet</span>}
+        </div>
+        {/* Lease Editor link */}
+        <a
+          href={`/leases/${id}/editor`}
+          className="btn bg-blue-600 text-white hover:bg-blue-700 text-sm"
+        >
+          ✦ Open Lease Editor
+        </a>
       </div>
 
       {!draftUrl ? (

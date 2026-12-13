@@ -11,6 +11,8 @@
     "test": "tsx scripts/test-fees.ts && tsx scripts/test-feeds.ts && supabase/tests/run.sh"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
+    "@react-pdf/renderer": "^4.9.2",
     "@supabase/ssr": "^0.7.0",
     "@supabase/supabase-js": "^2.57.4",
     "csv-parse": "^6.1.0",
