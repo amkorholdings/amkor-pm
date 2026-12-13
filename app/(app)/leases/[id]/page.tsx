@@ -4,6 +4,7 @@ import { requireStaff } from "@/lib/auth";
 import { money, date, fullName, today } from "@/lib/format";
 import { Badge, CATEGORIES, Field, Flash, METHODS, Stat } from "@/components/ui";
 import { EsignCard } from "./esign-card";
+import { LeaseDraftReview } from "./lease-draft-review";
 import { ChargeOrCreditForm } from "./charge-or-credit-form";
 import {
   endRecurringCharge, recordPayment, returnPayment, saveLeaseTerm, saveRecurringCharge, updateLeaseStatus, voidEntry,
@@ -100,6 +101,7 @@ return (
 </div>
 </div>
 
+<LeaseDraftReview lease={l} />
 <EsignCard lease={l} />
 
 <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">

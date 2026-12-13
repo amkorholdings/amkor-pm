@@ -479,6 +479,131 @@ export async function voidEsignRequest(requestId: string, actor: string): Promis
   await audit(actor, "esign.void", "esign_requests", requestId, null);
 }
 
+// ---------------------------------------------------------------------------
+// PDF-based template + send (draft review workflow)
+// ---------------------------------------------------------------------------
+
+/** Creates a one-off DocuSeal template from a raw PDF buffer (auto-detects signature fields). */
+export async function createTemplateFromPdf(pdfBuffer: Buffer, name: string): Promise<DsTemplate> {
+  const r = await ds<any>("POST", "/templates/pdf", {
+    name,
+    documents: [{ name: `${name}.pdf`, file: pdfBuffer.toString("base64") }],
+  });
+  return mapTemplate(r);
+}
+
+/** Sends a custom-PDF lease for e-signature: creates a one-off DocuSeal template from the PDF,
+ *  creates a submission with the lease's tenants and landlord as signers, and records the
+ *  esign_request in the DB. The PDF is assumed to be fully pre-filled (no field values injected). */
+export async function sendLeaseEsignFromPdf(
+  leaseId: string,
+  pdfBuffer: Buffer,
+  pdfName: string,
+  actor: string,
+): Promise<SendResult> {
+  const res: SendResult = { ok: false, sent: [], skipped: [], errors: [] };
+  if (!docusealConfigured()) { res.errors.push("DocuSeal is not connected (DOCUSEAL_API_KEY missing)"); return res; }
+
+  const db = supabaseAdmin();
+  const d = await loadLeaseEsignData(leaseId);
+  if (!["draft", "active"].includes(d.lease.status)) {
+    res.errors.push(`Lease is ${d.lease.status}; only draft or active leases can be sent for signature`);
+    return res;
+  }
+
+  const { data: st } = await db.from("settings").select("esign_message").eq("id", 1).single();
+  const baseMsg = (st as any)?.esign_message ?? "";
+
+  try {
+    // 1. Create a template from the PDF
+    const tpl = await createTemplateFromPdf(pdfBuffer, pdfName);
+    const roles = tpl.submitters.map((s) => s.name);
+
+    // 2. Figure out which role is the landlord and which are for tenants
+    const landlordRole = roles.find((n) => /landlord|owner|manager|lessor/i.test(n)) ??
+      (roles.length > 0 ? roles[roles.length - 1] : "Landlord");
+    const tenantRoles = roles.filter((n) => n !== landlordRole);
+
+    // 3. Build submitters
+    const subs: DsSubmitterIn[] = [];
+    const signers: Signer[] = [];
+    const nowIso = new Date().toISOString();
+    const warnings: string[] = [];
+
+    d.tenants.forEach((t, i) => {
+      // If the template has explicit tenant roles use them; fall back to ordinal names
+      const role = tenantRoles[i] ?? (roles.length === 0 ? (i === 0 ? "Tenant" : `Tenant ${i + 1}`) : null);
+      if (!role) { warnings.push(`Template has no role for ${t.name} (position ${i + 1}) — skipped`); return; }
+      const phone = e164(t.phone);
+      if (!t.email && !phone) { warnings.push(`${t.name} has no email or phone — skipped`); return; }
+      subs.push({ role, name: t.name, email: t.email || null, phone, external_id: `${leaseId}:${t.id}`, metadata: { lease_id: leaseId, tenant_id: t.id } });
+      signers.push({ tenant_id: t.id, name: t.name, email: t.email || null, phone, role, slug: null, status: "pending", sent_at: nowIso, completed_at: null });
+    });
+
+    if (subs.length === 0) throw new Error("No tenants have an email or phone to send the lease to — add contact info first");
+
+    // Always add landlord last
+    subs.push({ role: landlordRole, name: LANDLORD.name, email: LANDLORD.email, metadata: { lease_id: leaseId } });
+    signers.push({ tenant_id: null, name: LANDLORD.name, email: LANDLORD.email, phone: null, role: landlordRole, slug: null, status: "pending", sent_at: nowIso, completed_at: null });
+
+    // Sort to match template role order
+    if (roles.length > 0) {
+      subs.sort((a, b) => roles.indexOf(a.role) - roles.indexOf(b.role));
+      signers.sort((a, b) => roles.indexOf(a.role) - roles.indexOf(b.role));
+    }
+
+    // 4. Create the submission
+    const msgBody = /\{\{\s*submitter\.link\s*\}\}/.test(baseMsg) ? baseMsg : `${baseMsg}\n\nSign here: {{submitter.link}}`;
+    const out = await createSubmission({
+      templateId: tpl.id, submitters: subs, sendSms: signers.some((s) => s.phone),
+      message: { subject: `Amkor Holdings — please sign: ${pdfName}`, body: msgBody },
+    });
+    if (!out.length || !out[0].submission_id) throw new Error("DocuSeal returned no submission ID");
+
+    // Attach signing slugs
+    for (const s of signers) {
+      const hit = out.find((o) =>
+        (o.email && s.email && o.email.toLowerCase() === s.email.toLowerCase()) || o.role === s.role
+      );
+      if (hit?.slug) s.slug = hit.slug;
+    }
+
+    // 5. Record in DB (template_id = null for ad-hoc PDF submissions)
+    const { error: dbErr } = await db.from("esign_requests").insert({
+      lease_id: leaseId, template_id: null, docuseal_submission_id: out[0].submission_id,
+      status: "sent", signers, sent_at: nowIso, last_event_at: nowIso,
+      error: warnings.length ? warnings.join("; ") : null,
+    });
+    if (dbErr) throw new Error(dbErr.message);
+
+    // 6. Update lease esign_status
+    await db.from("leases").update({ esign_status: "sent" }).eq("id", leaseId)
+      .or("esign_status.is.null,esign_status.eq.not_sent");
+
+    // 7. Log communication
+    const t1 = d.tenants[0];
+    await db.from("communications").insert({
+      provider: "docuseal", provider_id: `send-pdf-${leaseId}-${Date.now()}`, channel: "note",
+      direction: "outbound", agent: "Leasing",
+      body: `Draft lease PDF sent for e-signature: ${pdfName}`,
+      person_name: t1?.name ?? null,
+      thread_key: (t1?.phone ?? t1?.email ?? null)?.toString().replace(/\D/g, "") || t1?.email || null,
+      phone: t1?.phone ? t1.phone.replace(/\D/g, "") : null, email: t1?.email ?? null,
+      tenant_id: t1?.id ?? null, lease_id: leaseId, unit_id: d.unit.id,
+      metadata: { actor, pdf_name: pdfName },
+    });
+
+    res.sent.push(pdfName);
+    res.ok = true;
+    res.errors.push(...warnings);
+  } catch (e) {
+    res.errors.push((e as Error).message);
+  }
+
+  await audit(actor, "esign.send_pdf", "leases", leaseId, res);
+  return res;
+}
+
 /** Polls DocuSeal for every open request on the lease (same code path as the webhook). */
 export async function refreshLeaseEsign(leaseId: string): Promise<{ checked: number; changed: number }> {
   if (!docusealConfigured()) return { checked: 0, changed: 0 };

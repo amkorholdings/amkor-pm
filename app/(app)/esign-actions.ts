@@ -7,7 +7,7 @@ import { audit } from "@/lib/audit";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { today } from "@/lib/format";
 import {
-  docusealConfigured, getTemplate, refreshLeaseEsign, resendEsignRequest, sendLeaseEsign, voidEsignRequest,
+  docusealConfigured, getTemplate, refreshLeaseEsign, resendEsignRequest, sendLeaseEsign, sendLeaseEsignFromPdf, voidEsignRequest,
   type SendResult,
 } from "@/lib/docuseal";
 
@@ -120,6 +120,50 @@ export async function markSignedManually(f: FormData) {
   await audit(actor, "esign.manual", "leases", id, { activated: activating, file: upload?.path ?? null, on: today() });
   revalidatePath(back);
   return go(back, "message", activating ? "Marked signed — lease is now active." : "Marked signed.");
+}
+
+// ---------------------------------------------------------------- draft lease (PDF review flow)
+
+/** Saves a PDF to Supabase storage as the lease's current draft (overwrites any previous draft). */
+export async function uploadDraftLease(f: FormData) {
+  const { actor } = await actorOf();
+  const id = s(f, "lease_id")!;
+  const back = `/leases/${id}`;
+  const file = f.get("draft_pdf");
+  if (!(file instanceof File) || file.size === 0) return go(back, "error", "Please select a PDF file.");
+  if (file.size > 20 * 1024 * 1024) return go(back, "error", "PDF is too large (max 20 MB).");
+  if (file.type !== "application/pdf") return go(back, "error", "Only PDF files are accepted.");
+  const path = `${id}/draft-lease.pdf`;
+  const { error } = await supabaseAdmin().storage.from("lease-documents").upload(
+    path, Buffer.from(await file.arrayBuffer()),
+    { contentType: "application/pdf", upsert: true },
+  );
+  if (error) return go(back, "error", `Upload failed: ${error.message}`);
+  await audit(actor, "esign.draft_upload", "leases", id, { path, size: file.size, name: file.name });
+  revalidatePath(back);
+  return go(back, "message", "Draft uploaded — review it below, then click 'Send to Sign' when ready.");
+}
+
+/** Creates a DocuSeal template from the stored draft PDF and sends it to signers. */
+export async function sendDraftForSignature(f: FormData) {
+  const { actor } = await actorOf();
+  const id = s(f, "lease_id")!;
+  const pdfName = s(f, "pdf_name") ?? "Lease Agreement";
+  const back = `/leases/${id}`;
+  // Load the draft PDF from storage
+  const path = `${id}/draft-lease.pdf`;
+  const { data: blob, error: dlErr } = await supabaseAdmin().storage.from("lease-documents").download(path);
+  if (dlErr || !blob) return go(back, "error", `Could not load draft PDF: ${dlErr?.message ?? "file not found"}`);
+  const pdfBuffer = Buffer.from(await blob.arrayBuffer());
+  let r: SendResult;
+  try { r = await sendLeaseEsignFromPdf(id, pdfBuffer, pdfName, actor); }
+  catch (e) { return go(back, "error", (e as Error).message); }
+  if (r.ok) {
+    // Remove draft after a successful send so the review pane resets
+    await supabaseAdmin().storage.from("lease-documents").remove([path]);
+    revalidatePath(back);
+  }
+  return go(back, r.ok || (r.skipped.length && !r.errors.length) ? "message" : "error", summarize(r));
 }
 
 // ---------------------------------------------------------------- settings page
