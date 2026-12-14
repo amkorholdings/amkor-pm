@@ -82,8 +82,9 @@ export async function POST(req: NextRequest) {
       const base64Pdf = primaryBuf.toString("base64");
 
       const response = await anthropic.messages.create({
-        model: "claude-opus-4-5",
-        max_tokens: 2000,
+        model: "claude-sonnet-5-5",
+        max_tokens: 8000,
+        ...({ thinking: { type: "between_tools" }, output_config: { effort: "low" } } as any),
         messages: [
           {
             role: "user",
@@ -131,7 +132,7 @@ Return ONLY the JSON, no explanation.`,
         ],
       });
 
-      const text = response.content[0]?.type === "text" ? response.content[0].text : "";
+      const text = response.content.map((c: any) => (c.type === "text" ? c.text : "")).join("");
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
         extractedFields = JSON.parse(jsonMatch[0]);

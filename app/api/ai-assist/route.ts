@@ -47,8 +47,10 @@ You help the property manager (Eric) work faster. You can answer questions about
         "content-type": "application/json",
       },
       body: JSON.stringify({
-        model: "claude-sonnet-4-5",
-        max_tokens: 1024,
+        model: "claude-sonnet-5-5",
+        max_tokens: 4000,
+        thinking: { type: "between_tools" },
+        output_config: { effort: "low" },
         system: systemPrompt,
         messages,
       }),
@@ -60,9 +62,8 @@ You help the property manager (Eric) work faster. You can answer questions about
 
     const data = await res.json();
     const reply =
-      data.content?.[0]?.type === "text"
-        ? data.content[0].text
-        : "Sorry, I couldn't generate a response.";
+      (data.content ?? []).filter((c: any) => c?.type === "text").map((c: any) => c.text ?? "").join("\n").trim() ||
+      "Sorry, I couldn't generate a response.";
 
     return NextResponse.json({ reply });
   } catch (err) {

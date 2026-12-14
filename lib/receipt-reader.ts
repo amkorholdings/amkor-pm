@@ -2,7 +2,7 @@ import "server-only";
 import { supabaseAdmin } from "./supabase/admin";
 
 /** Change the model here. */
-export const RECEIPT_MODEL = "claude-sonnet-4-5";
+export const RECEIPT_MODEL = "claude-sonnet-5-5";
 const BUCKET = "lease-documents";
 const API = "https://api.anthropic.com/v1/messages";
 
@@ -72,7 +72,7 @@ export async function readDepositReceipt(storagePath: string): Promise<ReceiptRe
   const res = await fetch(API, {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: RECEIPT_MODEL, max_tokens: 600, temperature: 0, messages: [{ role: "user", content: [fileBlock, { type: "text", text: PROMPT }] }] }),
+    body: JSON.stringify({ model: RECEIPT_MODEL, max_tokens: 4000, thinking: { type: "between_tools" }, output_config: { effort: "low" }, messages: [{ role: "user", content: [fileBlock, { type: "text", text: PROMPT }] }] }),
     signal: AbortSignal.timeout(60_000),
   });
   const body = (await res.json().catch(() => null)) as { content?: { type: string; text?: string }[]; error?: { message?: string } } | null;

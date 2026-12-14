@@ -48,8 +48,10 @@ export async function POST(
     }
 
     const response = await client.messages.create({
-      model: "claude-sonnet-4-6",
-      max_tokens: 1024,
+      model: "claude-sonnet-5-5",
+      max_tokens: 4000,
+      // Sonnet 5.5: no up-front thinking for this short JSON task (between_tools is the lowest setting).
+      ...({ thinking: { type: "between_tools" }, output_config: { effort: "low" } } as any),
       system: `You are a lease editing assistant for a property management company (Amkor Holdings, LLC).
 Your job is to interpret natural language instructions from the property manager and return the specific lease fields that should be updated.
 
@@ -77,7 +79,7 @@ Return a JSON object with ONLY the fields that need to change.`,
       ],
     });
 
-    const text = response.content[0].type === "text" ? response.content[0].text : "";
+    const text = response.content.map((c: any) => (c.type === "text" ? c.text : "")).join("");
 
     // Parse JSON from response
     const jsonMatch = text.match(/\{[\s\S]*\}/);
